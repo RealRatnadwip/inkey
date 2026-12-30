@@ -1,63 +1,76 @@
-# Inkey
+# inkey
 
-**A paper keyboard, powered by your camera.**
+A paper keyboard. You draw keys on a sheet of A4, point your phone camera at it, and tap the paper with your finger. Whatever you tap gets typed into a text box on the screen, which you can copy from.
 
-Production URL: [https://inkey.745482.xyz](https://inkey.745482.xyz)
+Live at https://inkey.745482.xyz
 
-Inkey turns an ordinary A4 sheet of paper into a customizable physical keyboard. Draw boxes on a sheet of paper, label them, point your phone's rear camera at the sheet, and tap the drawn keys with your finger. Inkey tracks the paper's perspective, maps your fingertip into paper coordinates, estimates physical contact, and types into an on-screen text editor.
+## Why
 
-Everything runs locally in your browser. No backend, no accounts, no database, and no video frames ever leave your device.
+A friend asked whether this was actually possible, so I built it to find out. The idea is simple: a keyboard you can draw in ten minutes with a pen, that needs no battery, no pairing and no hardware. Print nothing. Draw a box, write a letter in it, and the camera works out where your finger landed.
 
-## Why it exists
-
-Keyboards are usually rigid slabs of plastic or glass. Inkey is an experiment in treating a blank piece of paper as a programmable input surface—useful if you want a custom macro pad, a minimal writing layout, or just want to see how far browser-based computer vision can go with a single mobile camera.
+The reel that got me started showed the same idea driving a HID keyboard through a Raspberry Pi. This version stays in the browser: the characters appear in a text box you can edit and copy, which is far more useful on a phone.
 
 ## How it works
 
-1. **Camera feed**: Opens your rear camera (`facingMode: environment`) via `navigator.mediaDevices.getUserMedia()`.
-2. **Paper detection**: Downscales frames to `400x300` and uses OpenCV.js edge detection and polygon approximation to locate the four corners of the A4 sheet.
-3. **Homography**: Computes a 3x3 projective transformation between camera space and normalized `[0..1]` paper space. Once locked, all key regions and fingertip coordinates live in paper space, so moving or tilting the paper doesn't break your layout.
-4. **Key detection & calibration**: Warps the paper top-down, extracts enclosed hand-drawn boxes with adaptive thresholding and contour filtering, and lets you label, add, or delete keys manually (with an optional lazy-loaded OCR pass). Layouts are saved in `localStorage`.
-5. **Hand tracking & touch estimation**: Runs MediaPipe Hand Landmarker (`VIDEO` mode) on the live feed, projects the index fingertip onto the paper plane, and estimates contact from finger extension, fingertip deceleration, dwell stability, and relative Z-depth.
-6. **Typing**: Debounced key registration feeds a keyboard state machine (`Shift`, `Caps Lock`, `Symbol` mode, `Space`, `Enter`, `Backspace`, `Tab`) and inserts text into a native `<textarea>` using `setRangeText()`.
+1. The camera runs in the browser. No frames leave the device, and there is no backend.
+2. The sheet is found as the largest bright region in a small grayscale copy of the frame, about seven times a second.
+3. A homography maps the camera view onto a flat A4 rectangle, so the sheet can sit at any angle and move around.
+4. The warped sheet is thresholded against a local mean. Ink becomes dark, paper becomes light, and every region of paper fully enclosed by ink is a key. Nothing assumes a grid or fixed positions, so wonky boxes, uneven spacing and a hand drawn grid all work.
+5. You label each key once. The layout is remembered against the paper, so scanning the same sheet again restores the labels.
+6. MediaPipe tracks your index fingertip. Its position is projected into paper space, and three weak cues decide whether you are touching: the finger straightens, the tip sits further from the lens than the knuckle, and the paper under it darkens. A tap fires once per touch.
 
-## How to use it
+## What you get
 
-1. Draw clear, enclosed key boxes on a plain A4 sheet of paper with dark ink and write labels inside them.
-2. Place the sheet on a contrasting surface (e.g., a wooden or dark desk) in even lighting.
-3. Open Inkey on your phone, tap **Start Camera**, and grant camera permission.
-4. Tap **Calibrate** once the green paper outline locks onto the sheet.
-5. Tap any detected key outline to set its label and action, tap empty paper to add missing keys, or try **Auto-read labels**.
-6. Tap **Save & Use Keyboard**, then tap the drawn keys with your index finger.
+- Any number of keys, anywhere on the sheet, in any arrangement.
+- Letters, digits and punctuation, plus drawn keys for space, enter, backspace, tab, shift, caps lock and a symbol layer.
+- A text box you can select, edit and copy from.
+- Screen tap mode: tap the key on the screen instead of the paper. Useful when the phone is close and your hand covers the sheet.
+- Layouts saved in the browser, matched back to the same sheet.
+- No accounts, no network calls after load, no tracking.
 
-## Current features
+## What it does not do
 
-- Rear camera selection and switching when multiple cameras are available.
-- Perspective-corrected A4 paper tracking with brief occlusion recovery.
-- Automatic hand-drawn key region extraction + manual region add/edit/delete.
-- Optional client-side OCR label suggestion (`tesseract.js`, loaded only on demand).
-- Full special key support: `Space`, `Enter`, `Backspace`, `Tab` (2 spaces, 4 spaces, or `\t`), `Shift`, `Caps Lock`, and `Symbol` mode.
-- Native `<textarea>` editor with cursor/selection preservation, copy to clipboard, clear, character count, and word count.
-- Configurable touch confidence threshold and repeat cooldown.
-- Hidden-by-default performance diagnostics (camera FPS, processing FPS, frame time, tracking status).
+- One camera cannot measure how far your fingertip is from the paper. Contact is inferred, so it needs a little tuning for your light and your paper. The touch threshold in the menu is the knob.
+- Pencil on white paper in a dim room is hard. Dark ink on a sheet that contrasts with the desk works best.
+- The hand model is a 7 MB download the first time. It is cached after that.
+- It is built for a phone. It runs on a desktop browser with a webcam, but holding a sheet up to a laptop camera is awkward.
 
-## Current limitations
-
-- **Monocular touch estimation**: A single phone camera cannot measure true millimeter distance between your fingertip and the paper. Inkey estimates contact using fingertip slowdown, dwell time, finger extension, and relative Z-depth. Hovering still over a key for several frames can trigger a false press; raising the touch confidence threshold in **Settings** helps.
-- **Lighting and contrast**: Strong shadows, glare on glossy paper, or a white desk under white paper can break paper edge detection.
-- **Hand occlusion**: Covering two or more paper corners with your hand or arm for longer than ~8 frames will drop paper tracking until the corners are visible again.
-- **Mobile CPU/GPU load**: Running OpenCV.js and MediaPipe simultaneously is demanding on older phones. Inkey downscales vision frames and adapts its processing interval automatically.
-
-## Local development
+## Run it
 
 ```bash
 npm install
 npm run dev
 ```
 
-Run tests and production typecheck/build:
+The dev server runs over HTTPS with a self-signed certificate, because browsers only give out the camera on https or localhost. Open the printed https URL on your phone, accept the certificate warning once, and allow the camera.
+
+Production build:
+
+```bash
+npm run build
+npm run preview
+```
+
+Tests and type check:
 
 ```bash
 npm test
-npm run build
+npm run typecheck
 ```
+
+## Where things are
+
+```
+src/core/        homography and geometry, no DOM
+src/vision/      sheet detection, warp, key extraction, hand tracking, frame sampling
+src/input/       contact scoring and the tap gate
+src/keyboard/    key model, modifier layers, typing state machine
+src/ui/          overlay drawing and the bottom sheet panels
+src/app.ts       the two loops and all the wiring
+```
+
+`technical.md` has the detail. `deployment.md` covers hosting and the domain.
+
+## Status
+
+Working, and tested end to end against a rendered sheet with a fake camera: 29 hand drawn keys found, labels restored, taps typed the right characters, copy and clear work. The part that needs a real phone is the fingertip contact score, which is tuned by hand on device.

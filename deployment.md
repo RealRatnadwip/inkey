@@ -1,18 +1,8 @@
-# Deploying Inkey to Vercel
+# Deploying inkey
 
-Production URL: `https://inkey.745482.xyz`
+inkey is a static site. There is no server, no database and no environment variable. Anything that serves files over HTTPS will host it.
 
-Inkey is a static Vite + TypeScript frontend application. It requires no Vercel Functions, no server-side runtime, and no environment variables.
-
-## 1. Prerequisites
-
-- Node.js 20+ (tested on Node v24.15.0) and npm 10+.
-- A Vercel account with access to the GitHub repository.
-- Access to the DNS provider for `745482.xyz`.
-
-## 2. Local Verification
-
-Install dependencies, run unit tests, and verify the production build:
+## Build
 
 ```bash
 npm install
@@ -20,47 +10,77 @@ npm test
 npm run build
 ```
 
-Verify that `dist/` contains:
+The build writes `dist/`:
+
 - `index.html`
-- `assets/` (bundled JS, CSS, OpenCV.js chunk, MediaPipe chunk)
-- `models/mediapipe-wasm/` (copied from `node_modules/@mediapipe/tasks-vision/wasm/` into `public/models/mediapipe-wasm/`)
+- `assets/index-*.js`, `assets/index-*.css`, `assets/mediapipe-*.js`
+- `models/hand_landmarker.task` (7.5 MB)
+- `models/mediapipe-wasm/*.wasm` and `*.js` (about 19 MB across SIMD and non SIMD builds)
 
-## 3. Vercel Project Setup
+The model files are committed under `public/models`, so a fresh clone has them. Do not delete them to save space, the hand tracker has no fallback CDN any more.
 
-1. Create or open the project in the Vercel dashboard.
-2. Connect the Git repository (`RealRatnadwip/inkey`).
-3. Configure build settings (also reflected in `vercel.json`):
-   - **Framework Preset**: `Vite`
-   - **Root Directory**: `./` (repository root)
-   - **Install Command**: `npm install`
-   - **Build Command**: `npm run build`
-   - **Output Directory**: `dist`
-4. Leave **Environment Variables** empty (none are required).
-5. Trigger a deployment and confirm the preview `.vercel.app` URL loads cleanly.
+## Local development
 
-## 4. Custom Domain (`inkey.745482.xyz`)
+```bash
+npm run dev
+```
 
-1. Open **Project Settings -> Domains** in Vercel.
-2. Add `inkey.745482.xyz`.
-3. Vercel will display the required DNS record for the `inkey` subdomain (typically a `CNAME` record pointing `inkey` to `cname.vercel-dns.com`, or the exact target shown in Vercel's UI).
-4. Add that DNS record at your existing DNS provider for `745482.xyz`.
-5. Wait for DNS propagation and domain verification in Vercel.
-6. Confirm Vercel issues an HTTPS/TLS certificate for `https://inkey.745482.xyz`.
+Vite starts on port 5173 with a self-signed certificate. The `--host` flag is on, so it prints a LAN address such as `https://192.168.1.24:5173`.
 
-> **Important**: `navigator.mediaDevices.getUserMedia()` requires a **secure context** (HTTPS). Camera access will fail if served over plain HTTP.
+To use it on a phone:
 
-## 5. Production Verification Checklist
+1. Put the phone on the same wifi as the computer.
+2. Open the https LAN address.
+3. Accept the certificate warning. On Android Chrome, tap Advanced then Proceed. On iOS Safari, tap Show Details then visit this website.
+4. Allow the camera when asked.
 
-After deploying to `https://inkey.745482.xyz`:
-- Open `https://inkey.745482.xyz` on a mobile device (Android Chrome / iOS Safari).
-- Confirm no 404s in browser DevTools for `/assets/*` or `/models/mediapipe-wasm/*`.
-- Confirm `hand_landmarker.task` loads (either from `/models/hand_landmarker.task` if self-hosted or from `storage.googleapis.com`).
-- Grant camera permission and confirm the rear camera starts.
-- Confirm no unexpected backend or API requests are made.
-- Verify the vertical mobile layout, safe-area padding, and button tap targets.
+Camera access needs a secure context. `http://localhost` counts, plain `http://192.168.x.x` does not, which is why the dev server is HTTPS by default.
 
-## 6. Troubleshooting
+## Deploy to Vercel
 
-- **Camera permission prompt never appears / API unsupported**: Ensure you are visiting `https://` (not `http://`) and not inside an embedded webview that blocks `getUserMedia`.
-- **MediaPipe WASM fails to load**: Check that `public/models/mediapipe-wasm/` is committed or copied before build, and that `vercel.json` serves static files under `/models/*`.
-- **Slow initial load**: OpenCV.js and MediaPipe WASM are large client-side binaries (~10–15 MB combined). `vercel.json` sets immutable cache headers on `/models/*` so repeat visits load from browser cache.
+1. Push the branch you want live.
+2. In Vercel, import the repository `RealRatnadwip/inkey`.
+3. Settings:
+   - Framework preset: Vite
+   - Root directory: `./`
+   - Build command: `npm run build`
+   - Output directory: `dist`
+   - Install command: `npm install`
+   - Environment variables: none
+4. Deploy. Vercel serves the branch URL as a preview and the production branch as production.
+
+`vercel.json` in the repo already sets long cache headers on `/assets/*` and `/models/*`, and marks the model files as immutable. They are content addressed by filename only if you rename them when they change, so bump the filename if you swap the model.
+
+## Custom domain
+
+1. Vercel, Project, Settings, Domains, add `inkey.745482.xyz`.
+2. Vercel shows the record to create. For a subdomain that is usually a CNAME from `inkey` to `cname.vercel-dns.com`.
+3. Add that record at whoever runs DNS for `745482.xyz`.
+4. Wait for verification. Vercel issues the TLS certificate once DNS resolves.
+
+Then open `https://inkey.745482.xyz` on the phone. If the camera prompt never appears, check for the padlock and that the URL starts with https.
+
+## Any other host
+
+Copy `dist/` to any static host that terminates TLS, for example Netlify, Cloudflare Pages, GitHub Pages with a custom domain, or nginx with a certificate. Two rules:
+
+- Serve over HTTPS.
+- Serve `.wasm` files with `application/wasm`. Most hosts do this already. nginx needs `types { application/wasm wasm; }`.
+
+## Checklist after a deploy
+
+- The page loads with no 404s in the console for `/assets/*` or `/models/*`.
+- The camera starts and the sheet outline appears within a second or two.
+- `Scan sheet` finds the boxes you drew.
+- Tapping a drawn key puts a character in the box.
+- Copy puts the text on the clipboard.
+
+## Troubleshooting
+
+**Camera does not start.** The page must be https. Embedded webviews in some apps block the camera entirely, open the URL in the real browser.
+
+**Hand model fails to load.** Check `/models/hand_landmarker.task` returns 200 and has type `application/octet-stream`. If the file 404s, the deploy dropped `public/models`. Switch the input mode to screen tap in the menu to keep using the app without the model.
+
+**The outline never locks.** The sheet needs to be brighter than the desk and bigger than about a tenth of the frame. If it still will not lock, use `Set corners by hand` and tap the four corners.
+
+**It types while my finger is in the air.** Raise the touch threshold in the menu. Lower it if taps are missed.

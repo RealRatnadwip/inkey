@@ -1,81 +1,126 @@
-# Inkey Technical Documentation
+# inkey technical notes
 
-This document describes the architecture and implementation actually present in the Inkey codebase.
+Everything here runs in the browser. No frame is uploaded, no request is made after the first load, and there is no server side inference.
 
-## 1. Architecture Overview
+## Stack
 
-Inkey is a static client-side TypeScript application built with Vite. It has no backend, no API routes, and no server-side inference.
+TypeScript and Vite, no framework. Two runtime dependencies: `@mediapipe/tasks-vision` for hand landmarks, and nothing else. The vision code is plain TypeScript over `Uint8Array` buffers. The old OpenCV.js and Tesseract builds were removed: the app bundle is 38 kB before the hand model.
 
-Core modules under `src/`:
-- `src/camera/cameraManager.ts`: `getUserMedia` lifecycle, camera enumeration, track-end disconnection handling, and error mapping.
-- `src/vision/opencvLoader.ts`: Lazy singleton loader for `@techstark/opencv-js`.
-- `src/vision/perspective.ts`: Pure TypeScript 4-point DLT homography solver, matrix inversion, point projection, corner ordering, and polygon geometry helpers.
-- `src/vision/paperDetection.ts`: OpenCV.js A4 quadrilateral detector with EMA corner smoothing and short-term occlusion recovery.
-- `src/vision/keyDetection.ts`: Perspective-warped key region extractor using adaptive thresholding, morphological closing, contour filtering, and overlap deduplication.
-- `src/vision/keyOcr.ts`: Optional on-demand OCR helper (`tesseract.js` loaded from jsDelivr CDN only when requested).
-- `src/vision/handTracking.ts`: MediaPipe Tasks Vision `HandLandmarker` wrapper (`VIDEO` mode).
-- `src/vision/touchDetection.ts`: Monocular contact estimator combining finger extension, paper-space velocity, dwell frames, and relative Z-depth.
-- `src/keyboard/keyMap.ts`, `keyboardState.ts`, `inputHandler.ts`: Hit testing, modifier state machine, and release-gated debounced key registration.
-- `src/calibration/calibrationManager.ts`, `storage.ts`: Interactive calibration state and `localStorage` persistence (`inkey.calibration.v1`).
-- `src/editor/textEditor.ts`: Native `<textarea>` controller using `setRangeText()` and Clipboard API with `execCommand` fallback.
-- `src/ui/overlayRenderer.ts`: DPR-aware canvas overlay rendering paper corners, projected key polygons, and finger skeleton.
-- `src/performance/diagnostics.ts`: Rolling-window FPS/latency monitor and adaptive processing interval selector.
+## Loops
 
-## 2. Camera Lifecycle
+Two loops run at different rates, because the two problems have different costs.
 
-1. `CameraManager.isSupported()` checks `navigator.mediaDevices.getUserMedia`.
-2. `start(deviceId?)` stops any active stream, requests `{ facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } }` (or `deviceId: { exact }`), attaches to `<video>`, and listens for `ended` on the video track to detect hardware disconnection.
-3. `stop()` removes listeners, calls `track.stop()` on all tracks, and clears `video.srcObject`.
-4. `pagehide` triggers `cleanup()` to release camera and MediaPipe resources.
+**Sheet loop, about 7 Hz.** Grabs a 160x120 grayscale frame, finds the sheet, updates the lock. Paper moves slowly, so there is no reason to pay for it at 30 Hz.
 
-## 3. Computer Vision Pipeline
+**Render loop, every animation frame.** Runs the hand model on the video element, projects the fingertip into paper space, scores contact, gates taps, draws the overlay. This is the loop that has to feel immediate.
 
-Rendering and inference run on decoupled loops in `src/main.ts`:
-- **Render loop (`requestAnimationFrame`)**: Redraws `overlayCanvas` at display refresh rate using the latest paper, key, and hand state.
-- **Processing loop (`setTimeout` with adaptive delay 45–110 ms)**: Draws the current video frame into a reusable `400x300` offscreen `<canvas>` (`willReadFrequently: true`) and runs paper detection + hand tracking.
+Both stop on `visibilitychange` and when the camera stream ends.
 
-### Paper Detection & Perspective Correction
+## Coordinate spaces
 
-1. `PaperDetector.detect()` converts the `400x300` RGBA frame to grayscale, applies a `5x5` Gaussian blur, Canny edge detection (`45, 140`), and `3x3` dilation.
-2. `findContours(RETR_EXTERNAL)` + `approxPolyDP` searches for convex 4-vertex polygons covering 12%–96% of the frame with aspect ratio `< 2.6`.
-3. `orderQuadCorners()` orders corners `[TL, TR, BR, BL]`. Corners are temporally smoothed via EMA (`alpha = 0.35`, snapping to `0.75` on large jumps).
-4. `computeHomography()` solves the 8x8 linear system via partial-pivoted Gaussian elimination to produce `frameToPaper` (normalized `[0..1]` video frame -> `[0..1]` A4 paper) and `invertHomography()` produces `paperToFrame`.
-5. **Tracking recovery**: If the paper is temporarily lost (e.g., hand occlusion), `PaperDetector` holds the last valid homography for up to 8 processing frames (`recovered: true`, decaying confidence) before reporting `detected: false`. It never falls back to treating the full camera frame as the paper.
+There are three, and mixing them up is the main source of bugs.
 
-### Key Detection & Calibration
+1. **Frame space**, normalized `[0..1]` over the camera frame. MediaPipe landmarks arrive here.
+2. **Paper space**, normalized `[0..1]` over the sheet, x to the right, y down, A4 proportions. Keys, the fingertip and all saved layouts live here, which is why moving or tilting the sheet does not break anything.
+3. **Stage space**, CSS pixels inside the viewfinder element. Only the overlay and pointer handling care.
 
-1. `detectHandDrawnKeys()` warps the detected paper quad to a `420x594` top-down canvas using `cv.warpPerspective`.
-2. Adaptive Gaussian thresholding (`blockSize = 19, C = 7`, `THRESH_BINARY_INV`) + `3x3` morphological closing bridges small gaps in hand-drawn ink lines.
-3. Contours are filtered by area (`0.22%` to `32%` of paper), minimum pixel dimensions (`18x18`), aspect ratio (`<= 8.5`), and bounding-box fill ratio (`>= 0.45`) to reject handwriting strokes.
-4. `deduplicateOverlappingKeys()` removes duplicate inner/outer stroke contours (>65% intersection over candidate area).
-5. All stored key polygons and bounds use normalized `[0..1]` paper coordinates, so layouts remain valid when the paper moves or tilts.
+`frameToPaper` maps 1 to 2, `paperToFrame` maps back, and `computeStageLayout` handles 1 to 3 with the same `object-fit: cover` maths the video element uses, so overlay drawing and pointer input agree.
 
-### Hand Tracking & Touch Estimation
+## Sheet detection
 
-1. `HandTracker` initializes MediaPipe `HandLandmarker` (`numHands: 1`, GPU delegate with CPU fallback). It probes `/models/mediapipe-wasm` and `/models/hand_landmarker.task` locally first, falling back to jsDelivr / Google Cloud Storage if local files are absent.
-2. Index finger landmarks (`MCP=5, PIP=6, DIP=7, TIP=8`) are extracted. `indexTip` is projected into paper space via `applyHomography(frameToPaper, indexTip)`.
-3. `TouchEstimator.estimate()` computes a weighted confidence score:
-   - `extensionScore` (0.25): direct MCP-to-tip distance vs sum of bone lengths.
-   - `velocityScore` (0.38): inverse of smoothed paper-space fingertip speed (`maxContactVelocity = 0.55` units/sec).
-   - `dwellScore` (0.27): consecutive frames hovering over the same key (up to 4).
-   - `depthScore` (0.10): relative MediaPipe Z (`indexMcpZ - indexTipZ`).
-4. **Limitation**: Monocular 2D+Z landmarks cannot measure true physical Z-distance to the paper plane. Stationary hovering above a key can trigger a press if held long enough; `KeyInputHandler` mitigates repeat firing by requiring `minReleaseFrames` (2) before the next press can occur.
+`src/vision/paper.ts`, on a 160x120 frame.
 
-## 4. Keyboard State Machine & Text Insertion
+1. Separable 3x3 box blur.
+2. Otsu threshold over the histogram, clamped to `[95, 215]` so a dark room or a blown out frame does not produce nonsense.
+3. Flood fill every bright region, keep the largest connected component. Reject it if it covers less than 8% or more than 96% of the frame.
+4. Collect boundary points: the leftmost and rightmost pixel of each row and the topmost and bottommost of each column. That gives a cheap outline of the blob without walking every pixel.
+5. Convex hull, then the largest area quadrilateral inscribed in the hull, which is O(n^3) over hull points and fine at this size.
+6. Order the corners top left, top right, bottom right, bottom left, and check the quad is convex, no side is degenerate, and the longest side is under 6x the shortest.
+7. Contrast check: mean luma of the interior against a ring just outside the sheet. A bright wall behind the desk fails this.
+8. Smooth corners with an exponential moving average, alpha 0.28 normally, 0.55 and 0.85 on larger jumps so it snaps when you move the phone quickly.
+9. Hold the last lock for 700 ms when detection misses, which covers a hand passing over a corner.
 
-- `KeyboardStateMachine` separates physical `KeyRegion` hits from logical state (`shift`, `capsLock`, `symbol`, `tabMode`).
-- `Shift` is one-shot for the next character key and combines with `Caps Lock` (`shift !== capsLock`).
-- `TextEditorController` inserts and deletes characters via `textarea.setRangeText()`, preserving cursor position and replacing active selections cleanly.
-- Clipboard copy uses `navigator.clipboard.writeText()` with a `document.execCommand('copy')` fallback.
+`Set corners by hand` bypasses all of it and builds the same lock from four taps. Both paths produce a `PaperLock` with the same shape.
 
-## 5. Model & Asset Locations
+## Warp
 
-- **OpenCV.js**: Bundled by Vite from `@techstark/opencv-js` (self-contained JS/WASM).
-- **MediaPipe WASM**: Copied to `public/models/mediapipe-wasm/` (served at `/models/mediapipe-wasm/`), with CDN fallback to `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm`.
-- **MediaPipe Hand Landmarker Model**: Loaded from `/models/hand_landmarker.task` if present in `public/models/`, otherwise fetched from `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`.
-- **Tesseract.js (optional OCR)**: Loaded on demand from `https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js` only when the user clicks **Auto-read labels**.
+`src/vision/warp.ts` maps the sheet to a fixed 384x543 bitmap using the inverse homography and bilinear sampling. 208k pixels, once per scan, roughly 5 ms on a phone. Keys are extracted from this flat bitmap, so the drawn boxes are axis aligned regardless of camera angle.
 
-## 6. Browser Compatibility
+## Key extraction
 
-- Designed for **Android Chrome** and modern mobile/desktop browsers supporting ES2022, WebAssembly, WebGL2 (for MediaPipe GPU delegate, with CPU fallback), and `navigator.mediaDevices.getUserMedia` over HTTPS.
-- Tested logic modules run in Vitest + `jsdom`. Real-device camera testing is required to validate physical touch thresholds under your specific lighting and paper setup.
+`src/vision/layout.ts`, on the warped bitmap.
+
+1. Integral image, then a local mean over a radius of about 11 pixels.
+2. A pixel is ink if it is more than 16 levels darker than its local mean, or darker than 70 outright. Local mean handles a shadow across one corner of the sheet.
+3. Dilate ink by one pixel to close gaps where a pen skipped.
+4. Flood fill from the border to mark paper that is reachable from outside.
+5. Every remaining non-ink region is enclosed by ink, so it is a key candidate. This is the whole trick: no template, no grid, no contour approximation. A wobbly rectangle, a double stroke, a grid of cells and a 300 pixel space bar are all handled by the same rule.
+6. Filters: area between 0.12% and 30% of the sheet, bounding box at least 3% of the width, fill ratio at least 0.4 (rejects thin rings left between a double stroke), aspect under 6, and nothing that covers the whole sheet.
+7. Merge boxes whose overlap is more than 60% of the smaller box.
+8. Sort into reading order by clustering row centres with a tolerance of 0.6x the median key height.
+
+Each key stores its normalized box and the mean brightness inside it, which the shadow cue uses later.
+
+## Hand tracking
+
+`src/vision/hand.ts` wraps the MediaPipe `HandLandmarker` in `VIDEO` mode, one hand, GPU delegate with a CPU fallback. The wasm and the model are served from `/models`, so there is no CDN dependency and no network call at runtime.
+
+Landmarks 5 (index knuckle), 6, 7 and 8 (fingertip) are used. Straightness is the direct knuckle to tip distance over the sum of the three bone lengths, so a curled finger reads near 0 and a pointing finger near 1. Palm width (knuckle to middle knuckle) is kept as a scale reference.
+
+## Contact scoring
+
+`src/input/contact.ts`. A single camera cannot measure the distance between a fingertip and a sheet, so this is inference from three weak signals:
+
+- **Straightness gate.** Below 0.55 the score is zero. A curled finger is not tapping.
+- **Depth.** `(tipZ - mcpZ) / palmWidth`. When the finger points down at the paper, the tip is further from the lens than the knuckle, so this goes positive. Weight 0.65.
+- **Shadow.** The paper under the fingertip is darker than it was at scan time, compared against the key's stored brightness. Weight 0.35.
+
+The two weighted cues are averaged and multiplied by the gate. Missing cues drop out and the weights renormalize. The result is a 0 to 1 score, shown live in the menu so it can be tuned against a real hand.
+
+## Tap gate
+
+`src/input/tap.ts` behaviour lives in `contact.ts` as `TapGate`.
+
+- A press needs the score above `enter` while the fingertip is inside a key.
+- The finger has to leave the sheet before the same key fires again, so resting a fingertip never repeats.
+- Sliding to another key while down does not type. This kills the accidental character when you drag across the sheet.
+- Backspace, space and enter repeat slowly while held: 520 ms before the first repeat, then every 90 ms.
+- A 90 ms cooldown separates independent taps.
+
+## Typing
+
+`src/keyboard/keys.ts` holds the key model and the modifier layers. A key is a character or one of enter, backspace, tab, space, shift, caps, symbol. Labels parse from words or symbols, so `enter`, `Enter`, `ret` and a drawn return arrow all become the same action.
+
+Shift is one shot and is spent by the next character. Caps is a toggle. When both are on they cancel, the way a real keyboard behaves. The symbol layer maps letters to digits and punctuation, and a key can carry an explicit symbol override.
+
+`displayLabel` returns what the overlay draws for the current layer, so the sheet shows the symbol layer while it is active.
+
+## Layout storage
+
+`src/store.ts`, `localStorage` under `inkey.layouts.v2`. Up to six layouts. A layout is a list of boxes with labels. On scan, the fresh boxes are compared to saved ones by average centre distance, under 0.045 of the sheet diagonal and the same key count. A match restores labels without a labelling pass, which is what makes the same sheet reusable.
+
+## Performance budget
+
+- Sheet loop: 160x120 grayscale, one blur, one threshold, one flood fill, one hull. A few milliseconds, seven times a second.
+- Render loop: one MediaPipe inference on the video element, then arithmetic. The overlay redraws every frame but only touches a few dozen rectangles.
+- Buffers for grayscale, masks, flood fill stacks and hull points are allocated once and reused. The hot path allocates nothing except the `ImageData` the 2D context hands back.
+
+The menu shows loop fps and the live contact score. On a mid range Android phone the loop sits near the display refresh rate.
+
+## Failure modes
+
+- **Sheet not found.** No lock, no typing. The status line says so, and the manual corner picker is one tap away.
+- **Sheet found, keys wrong.** Usually faint ink or heavy shadow. Rescan under steadier light.
+- **Hand model fails to load.** The app switches itself to screen tap mode and says so. Typing still works.
+- **Camera refused or busy.** Mapped to a specific message with the fix, not a raw `DOMException`.
+- **Phone locks.** The loop stops and the overlay freezes. A wake lock is requested while the app is open.
+
+## Testing
+
+`npm test` runs Vitest over the pure modules: homography round trips, quad ordering, hull and max area quad, sheet detection on synthetic frames, key extraction on a synthetic sheet including a wonky quadrilateral, warp direction, label parsing, modifier layers, hit testing, contact scoring and the tap gate. 30 tests, no DOM needed except the storage one.
+
+There is also an end to end pass run during development: Chrome with a fake camera fed a rendered video of a sheet with 29 hand drawn keys, which drives the real app, labels the keys, taps paper coordinates and checks the typed text, copy and clear. The harness is not part of the repo.
+
+## Debug hook
+
+`window.__inkey` exposes `state()`, `tapPaper(x, y)`, `labelAll(labels)`, `scan()`, `start()`, `setMode()` and `save()`. It exists for that end to end pass and for poking at the app from a phone's remote inspector. It is harmless in production and costs one object.
