@@ -122,15 +122,15 @@ export function renderCameraOverlay(params: OverlayRenderParams): void {
     ctx.lineWidth = 2 * dpr;
     if (paper.recovered) {
       ctx.setLineDash([6 * dpr, 4 * dpr]);
-      ctx.strokeStyle = 'rgba(245, 242, 235, 0.7)';
+      ctx.strokeStyle = 'rgba(212, 155, 66, 0.8)';
     } else {
-      ctx.strokeStyle = 'rgba(47, 93, 80, 0.92)';
+      ctx.strokeStyle = 'rgba(103, 163, 199, 0.95)';
     }
     ctx.stroke();
     ctx.setLineDash([]);
 
     // Corner ticks
-    ctx.fillStyle = paper.recovered ? '#d9a441' : '#2f5d50';
+    ctx.fillStyle = paper.recovered ? '#d49b42' : '#67a3c7';
     for (const p of pts) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, 4 * dpr, 0, Math.PI * 2);
@@ -201,24 +201,24 @@ function drawProjectedKeys(
     ctx.closePath();
 
     if (isPressed) {
-      ctx.fillStyle = 'rgba(47, 93, 80, 0.48)';
+      ctx.fillStyle = 'rgba(76, 130, 163, 0.55)';
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 2.2 * dpr;
     } else if (isSelected) {
-      ctx.fillStyle = 'rgba(47, 93, 80, 0.35)';
-      ctx.strokeStyle = '#f5f2eb';
+      ctx.fillStyle = 'rgba(76, 130, 163, 0.38)';
+      ctx.strokeStyle = '#67a3c7';
       ctx.lineWidth = 2.2 * dpr;
     } else if (isHovered) {
-      ctx.fillStyle = 'rgba(245, 242, 235, 0.22)';
-      ctx.strokeStyle = 'rgba(245, 242, 235, 0.9)';
+      ctx.fillStyle = 'rgba(103, 163, 199, 0.22)';
+      ctx.strokeStyle = 'rgba(236, 239, 244, 0.92)';
       ctx.lineWidth = 1.6 * dpr;
     } else {
       ctx.fillStyle = isCalibrating
-        ? 'rgba(28, 27, 24, 0.24)'
-        : 'rgba(28, 27, 24, 0.10)';
+        ? 'rgba(14, 17, 23, 0.32)'
+        : 'rgba(14, 17, 23, 0.14)';
       ctx.strokeStyle = isCalibrating
-        ? 'rgba(245, 242, 235, 0.72)'
-        : 'rgba(245, 242, 235, 0.45)';
+        ? 'rgba(236, 239, 244, 0.75)'
+        : 'rgba(236, 239, 244, 0.45)';
       ctx.lineWidth = 1.2 * dpr;
     }
 
@@ -270,11 +270,11 @@ function drawHandFeedback(
   ctx.beginPath();
   ctx.arc(tip.x, tip.y, (touch.isTouching ? 8 : 6) * dpr, 0, Math.PI * 2);
   ctx.fillStyle = touch.isTouching
-    ? 'rgba(47, 93, 80, 0.85)'
-    : 'rgba(245, 242, 235, 0.78)';
+    ? 'rgba(103, 163, 199, 0.9)'
+    : 'rgba(236, 239, 244, 0.8)';
   ctx.fill();
   ctx.lineWidth = 1.5 * dpr;
-  ctx.strokeStyle = '#1c1b18';
+  ctx.strokeStyle = '#0b0d11';
   ctx.stroke();
 
   ctx.restore();

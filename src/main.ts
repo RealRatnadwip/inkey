@@ -119,6 +119,8 @@ class InkeyApp {
   private readonly copyFeedback = requireEl<HTMLSpanElement>('copy-feedback');
   private readonly btnCopy = requireEl<HTMLButtonElement>('btn-copy');
   private readonly btnClearText = requireEl<HTMLButtonElement>('btn-clear-text');
+  private readonly btnToggleEditor = requireEl<HTMLButtonElement>('btn-toggle-editor');
+  private readonly editorDock = requireEl<HTMLElement>('editor-dock');
   private readonly textarea = requireEl<HTMLTextAreaElement>('text-editor');
   private readonly charCount = requireEl<HTMLSpanElement>('char-count');
   private readonly wordCount = requireEl<HTMLSpanElement>('word-count');
@@ -199,8 +201,8 @@ class InkeyApp {
     });
 
     this.editor = new TextEditorController(this.textarea, (stats) => {
-      this.charCount.textContent = `${stats.characters} chars`;
-      this.wordCount.textContent = `${stats.words} words`;
+      this.charCount.textContent = `${stats.characters}c`;
+      this.wordCount.textContent = `${stats.words}w`;
     });
 
     this.restoreSavedCalibration();
@@ -209,11 +211,25 @@ class InkeyApp {
   }
 
   private checkInitialSupport(): void {
+    if (!window.isSecureContext) {
+      this.setState('camera-error');
+      this.placeholderTitle.textContent = 'HTTPS required for camera';
+      this.placeholderDesc.textContent =
+        'Mobile browsers disable navigator.mediaDevices.getUserMedia over plain HTTP. Open the HTTPS URL instead.';
+      this.btnStartCamera.disabled = true;
+      this.showError(
+        'Insecure context (HTTP)',
+        'Camera access requires HTTPS. Use https:// instead of http://.',
+        false,
+      );
+      return;
+    }
+
     if (!CameraManager.isSupported()) {
       this.setState('camera-error');
       this.placeholderTitle.textContent = 'Camera unsupported';
       this.placeholderDesc.textContent =
-        'This browser does not support getUserMedia over this connection. Use HTTPS on a modern mobile browser.';
+        'This browser does not support getUserMedia. Use a modern mobile browser over HTTPS.';
       this.btnStartCamera.disabled = true;
       this.showError(
         'Unsupported browser API',
@@ -372,6 +388,11 @@ class InkeyApp {
 
     this.btnClearText.addEventListener('click', () => {
       this.editor.clear();
+    });
+
+    this.btnToggleEditor.addEventListener('click', () => {
+      const expanded = this.editorDock.classList.toggle('expanded');
+      this.btnToggleEditor.textContent = expanded ? 'Compact' : 'Expand';
     });
 
     window.addEventListener('pagehide', () => {
