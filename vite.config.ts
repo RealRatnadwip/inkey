@@ -19,8 +19,7 @@ export default defineConfig(({ command }) => ({
     rollupOptions: {
       output: {
         manualChunks: {
-          mediapipe: ['@mediapipe/tasks-vision'],
-          opencv: ['@techstark/opencv-js']
+          mediapipe: ['@mediapipe/tasks-vision']
         }
       }
     }
