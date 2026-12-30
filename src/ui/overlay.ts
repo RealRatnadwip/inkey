@@ -124,18 +124,21 @@ export function drawOverlay(canvas: HTMLCanvasElement, state: OverlayState): voi
 
         ctx.beginPath();
         ctx.rect(x, y, w, h);
-        ctx.strokeStyle = active ? ACCENT : 'rgba(230, 238, 246, 0.5)';
-        ctx.lineWidth = active ? 2 : 1;
+        ctx.strokeStyle = active ? ACCENT : 'rgba(76, 130, 163, 0.85)';
+        ctx.lineWidth = active ? 2.5 : 1.2;
         ctx.stroke();
 
         if (active) {
-          ctx.fillStyle = 'rgba(76, 130, 163, 0.25)';
+          ctx.fillStyle = 'rgba(76, 130, 163, 0.3)';
           ctx.fill();
         }
 
         const label = state.labels[index] ?? key.label;
         if (label) {
-          ctx.fillStyle = active ? '#ffffff' : 'rgba(236, 242, 248, 0.85)';
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+          ctx.strokeText(label, x + w / 2, y + h / 2);
+          ctx.fillStyle = '#16323f';
           ctx.fillText(label, x + w / 2, y + h / 2);
         }
       });
