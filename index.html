@@ -1,331 +1,58 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
+    <meta charset="utf-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0d1015" />
+    <meta name="theme-color" content="#0c0e11" />
     <meta
       name="description"
-      content="Inkey turns an ordinary A4 sheet of paper into a customizable physical keyboard powered by your camera."
+      content="A paper keyboard. Draw keys on a sheet of A4, tap them with your finger, and the camera types what you tap."
     />
-    <title>Inkey — Paper Keyboard</title>
+    <title>inkey</title>
   </head>
   <body>
-    <div id="app" class="app-shell">
-      <!-- Full-bleed Camera Viewfinder -->
-      <div id="camera-stage" class="camera-stage">
-        <video
-          id="camera-video"
-          class="camera-video"
-          autoplay
-          playsinline
-          muted
-        ></video>
-        <canvas id="overlay-canvas" class="overlay-canvas"></canvas>
-
-        <div id="camera-placeholder" class="camera-placeholder">
-          <p id="placeholder-title" class="placeholder-title">
-            Camera access required
-          </p>
-          <p id="placeholder-desc" class="placeholder-desc">
-            Point your rear camera at an A4 sheet with hand-drawn keys.
-            All frames stay on your device.
-          </p>
-          <button id="btn-start-camera" type="button" class="btn btn-primary">
-            Start Camera
-          </button>
-        </div>
-
-        <div id="loading-pill" class="loading-pill" hidden>
-          <span id="loading-text">Loading vision models…</span>
-        </div>
-
-        <div id="key-flash" class="key-flash" hidden></div>
+    <div class="app">
+      <div class="stage" id="stage">
+        <video id="video" class="video" playsinline muted autoplay></video>
+        <canvas id="overlay" class="overlay"></canvas>
+        <div class="hint" id="hint" hidden></div>
       </div>
 
-      <!-- Top Camera HUD -->
-      <header class="hud-top">
-        <div class="hud-top-row">
-          <div class="brand-group">
-            <h1 class="wordmark">INKEY</h1>
-            <div class="header-status">
-              <span id="status-dot" class="status-dot" data-state="initial"></span>
-              <span id="status-label" class="status-label">Initializing</span>
-            </div>
-          </div>
-
-          <div class="hud-controls">
-            <select
-              id="camera-select"
-              class="select-input hud-select"
-              aria-label="Select camera"
-              disabled
-            >
-              <option value="">Cam</option>
-            </select>
-            <button id="btn-calibrate" type="button" class="btn btn-sm" disabled>
-              Calibrate
-            </button>
-            <button id="btn-pause" type="button" class="btn btn-sm" disabled>
-              Pause
-            </button>
-            <button
-              id="btn-diagnostics"
-              type="button"
-              class="btn btn-sm btn-ghost"
-              aria-expanded="false"
-              aria-controls="diagnostics-panel"
-            >
-              Diag
-            </button>
-            <button
-              id="btn-settings"
-              type="button"
-              class="btn btn-sm btn-ghost"
-              aria-expanded="false"
-              aria-controls="settings-panel"
-            >
-              Set
-            </button>
-          </div>
-        </div>
-
-        <div id="error-banner" class="error-banner" hidden role="alert">
-          <div class="error-banner-text">
-            <strong id="error-title">Notice</strong>
-            <span id="error-message"></span>
-          </div>
-          <button id="btn-error-action" type="button" class="btn btn-sm" hidden>
-            Retry
-          </button>
-        </div>
-
-        <!-- Floating Diagnostics HUD -->
-        <section
-          id="diagnostics-panel"
-          class="hud-drawer diagnostics-panel"
-          hidden
-          aria-label="Performance diagnostics"
-        >
-          <div class="panel-header">
-            <h2>Diagnostics</h2>
-            <span id="diag-models" class="meta-label">Pending</span>
-          </div>
-          <dl class="diagnostics-grid">
-            <div>
-              <dt>CAM FPS</dt>
-              <dd id="diag-camera-fps">0</dd>
-            </div>
-            <div>
-              <dt>PROC FPS</dt>
-              <dd id="diag-proc-fps">0</dd>
-            </div>
-            <div>
-              <dt>LATENCY</dt>
-              <dd id="diag-proc-ms">0 ms</dd>
-            </div>
-            <div>
-              <dt>PAPER</dt>
-              <dd id="diag-paper">Not detected</dd>
-            </div>
-            <div>
-              <dt>KEYS</dt>
-              <dd id="diag-keys">0</dd>
-            </div>
-            <div>
-              <dt>HAND</dt>
-              <dd id="diag-hand">Not detected</dd>
-            </div>
-            <div>
-              <dt>TOUCH</dt>
-              <dd id="diag-touch">0.00</dd>
-            </div>
-          </dl>
-        </section>
-
-        <!-- Floating Settings Drawer -->
-        <section
-          id="settings-panel"
-          class="hud-drawer settings-panel"
-          hidden
-          aria-label="Settings"
-        >
-          <div class="panel-header">
-            <h2>Settings</h2>
-            <button id="btn-close-settings" type="button" class="btn btn-ghost btn-sm">
-              Close
-            </button>
-          </div>
-          <div class="settings-grid">
-            <div class="setting-item">
-              <label for="range-touch-threshold">
-                Touch confidence threshold
-                <span id="val-touch-threshold" class="mono-val">0.58</span>
-              </label>
-              <input
-                id="range-touch-threshold"
-                type="range"
-                min="0.30"
-                max="0.90"
-                step="0.02"
-                value="0.58"
-              />
-            </div>
-            <div class="setting-item">
-              <label for="range-cooldown">
-                Key repeat cooldown (ms)
-                <span id="val-cooldown" class="mono-val">260</span>
-              </label>
-              <input
-                id="range-cooldown"
-                type="range"
-                min="120"
-                max="600"
-                step="20"
-                value="260"
-              />
-            </div>
-            <div class="setting-item">
-              <label for="select-tab-mode">Tab output</label>
-              <select id="select-tab-mode" class="select-input">
-                <option value="spaces-2">2 spaces</option>
-                <option value="spaces-4">4 spaces</option>
-                <option value="tab">Tab character (\t)</option>
-              </select>
-            </div>
-            <div class="setting-item">
-              <button id="btn-reset-saved-layout" type="button" class="btn btn-sm btn-danger">
-                Reset saved calibration
-              </button>
-            </div>
-          </div>
-        </section>
+      <header class="topbar">
+        <span class="brand">inkey</span>
+        <span class="status" id="status">Camera off</span>
+        <button class="icon-btn" id="btn-menu" type="button">Menu</button>
       </header>
 
-      <!-- Bottom HUD Dock: Calibration + Text Editor -->
-      <footer class="hud-bottom">
-        <section
-          id="calibration-panel"
-          class="hud-drawer calibration-panel"
-          hidden
-          aria-label="Calibration controls"
-        >
-          <div class="panel-header">
-            <h2>Calibration</h2>
-            <span id="calibration-count" class="meta-label">0 keys</span>
-          </div>
-          <p class="panel-hint">
-            Tap a key outline on the viewfinder to edit its label, or tap empty
-            paper to add a missing key.
-          </p>
-          <div class="calibration-actions">
-            <button id="btn-detect-keys" type="button" class="btn btn-sm">
-              Re-detect
-            </button>
-            <button id="btn-ocr-labels" type="button" class="btn btn-sm">
-              Auto-read
-            </button>
-            <button id="btn-add-key-mode" type="button" class="btn btn-sm">
-              Add key
-            </button>
-            <button id="btn-clear-keys" type="button" class="btn btn-sm">
-              Clear
-            </button>
-          </div>
+      <section class="dock" id="dock" hidden>
+        <div class="dock-bar">
+          <button class="btn btn-ghost" id="btn-copy" type="button">Copy</button>
+          <button class="btn btn-ghost" id="btn-clear" type="button">Clear</button>
+          <span class="counts" id="counts">0 chars</span>
+        </div>
+        <textarea
+          id="text"
+          class="text"
+          spellcheck="false"
+          autocapitalize="off"
+          autocomplete="off"
+          placeholder="Tap a key on the paper."
+        ></textarea>
+      </section>
 
-          <div id="selected-key-editor" class="selected-key-editor" hidden>
-            <div class="field-row">
-              <label for="key-label-input">Label</label>
-              <input
-                id="key-label-input"
-                type="text"
-                maxlength="12"
-                placeholder="e.g. a, Space, Enter"
-                autocomplete="off"
-              />
-            </div>
-            <div class="field-row">
-              <label for="key-kind-select">Action</label>
-              <select id="key-kind-select" class="select-input">
-                <option value="character">Character</option>
-                <option value="space">Space</option>
-                <option value="enter">Enter</option>
-                <option value="backspace">Backspace</option>
-                <option value="tab">Tab</option>
-                <option value="shift">Shift</option>
-                <option value="caps">Caps Lock</option>
-                <option value="symbol">Symbol Mode</option>
-              </select>
-            </div>
-            <div class="field-row">
-              <label for="key-symbol-input">Symbol alt</label>
-              <input
-                id="key-symbol-input"
-                type="text"
-                maxlength="4"
-                placeholder="Optional (e.g. @)"
-                autocomplete="off"
-              />
-            </div>
-            <div class="selected-key-buttons">
-              <button id="btn-save-key" type="button" class="btn btn-sm btn-primary">
-                Apply
-              </button>
-              <button id="btn-delete-key" type="button" class="btn btn-sm btn-danger">
-                Delete key
-              </button>
-            </div>
-          </div>
+      <section class="sheet" id="sheet" hidden>
+        <div class="sheet-head">
+          <h2 id="sheet-title">Set up</h2>
+          <button class="icon-btn" id="btn-close-sheet" type="button">Close</button>
+        </div>
+        <div class="sheet-body" id="sheet-body"></div>
+      </section>
 
-          <div class="calibration-footer">
-            <button id="btn-finish-calibration" type="button" class="btn btn-sm btn-primary">
-              Save &amp; Use Keyboard
-            </button>
-            <button id="btn-cancel-calibration" type="button" class="btn btn-sm btn-ghost">
-              Cancel
-            </button>
-          </div>
-        </section>
-
-        <section class="editor-dock" id="editor-dock" aria-label="Text editor">
-          <div class="editor-toolbar">
-            <div class="modifier-indicators" aria-label="Keyboard modifiers">
-              <span id="mod-shift" class="mod-badge" data-active="false">SHIFT</span>
-              <span id="mod-caps" class="mod-badge" data-active="false">CAPS</span>
-              <span id="mod-sym" class="mod-badge" data-active="false">SYM</span>
-            </div>
-            <div class="editor-meta">
-              <span id="char-count" class="meta-label">0c</span>
-              <span id="word-count" class="meta-label">0w</span>
-            </div>
-            <div class="editor-actions">
-              <span id="copy-feedback" class="copy-feedback" hidden>Copied</span>
-              <button id="btn-copy" type="button" class="btn btn-sm">
-                Copy
-              </button>
-              <button id="btn-clear-text" type="button" class="btn btn-sm">
-                Clear
-              </button>
-              <button id="btn-toggle-editor" type="button" class="btn btn-sm btn-ghost">
-                Expand
-              </button>
-            </div>
-          </div>
-
-          <textarea
-            id="text-editor"
-            class="text-editor"
-            placeholder="Calibrate paper keys, then tap on paper to type…"
-            spellcheck="false"
-            aria-label="Paper keyboard text output"
-          ></textarea>
-        </section>
-      </footer>
+      <div class="toast" id="toast" hidden></div>
     </div>
-
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
