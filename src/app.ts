@@ -27,8 +27,8 @@ import { renderLabels, renderMenu, renderSetup } from './ui/panels';
 
 const PROC_W = 160;
 const PROC_H = 120;
-const SCAN_W = 480;
-const SCAN_H = 360;
+const SCAN_W = 960;
+const SCAN_H = 720;
 const A4_W = 384;
 const A4_H = 543;
 
@@ -502,6 +502,14 @@ export class InkeyApp {
 
   closeSheet(): void {
     this.sheet.hidden = true;
+    if (this.phase === 'labelling') {
+      const labelled = this.keys.some((key) => key.kind !== 'char' || key.label.length > 0);
+      if (!labelled) {
+        this.keys = [];
+        this.phase = 'searching';
+        this.setStatus('Point at your sheet');
+      }
+    }
   }
 
   setStatus(text: string): void {
