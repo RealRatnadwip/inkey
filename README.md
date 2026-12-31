@@ -13,11 +13,12 @@ The reel that got me started showed the same idea driving a HID keyboard through
 ## How it works
 
 1. The camera runs in the browser. No frames leave the device, and there is no backend.
-2. The sheet is found as the largest bright region in a small grayscale copy of the frame, about seven times a second.
+2. The sheet is found as the largest bright region in a small 160x120 grayscale copy of the frame, twelve times a second, and its corners are smoothed over time. Move the phone and the keys stay on the drawn boxes.
 3. A homography maps the camera view onto a flat A4 rectangle, so the sheet can sit at any angle and move around.
 4. The warped sheet is thresholded against a local mean. Ink becomes dark, paper becomes light, and every region of paper fully enclosed by ink is a key. Nothing assumes a grid or fixed positions, so wonky boxes, uneven spacing and a hand drawn grid all work.
 5. You label each key once. The layout is remembered against the paper, so scanning the same sheet again restores the labels.
-6. MediaPipe tracks your index fingertip. Its position is projected into paper space, and three weak cues decide whether you are touching: the finger straightens, the tip sits further from the lens than the knuckle, and the paper under it darkens. A tap fires once per touch.
+6. Keys live in paper coordinates, so the overlay and the hit test both go through the current sheet transform every frame.
+7. MediaPipe tracks your index fingertip. Its position is projected into paper space, and three weak cues decide whether you are touching: the finger straightens, the tip sits further from the lens than the knuckle, and the paper under it darkens. A tap fires once per touch.
 
 ## What you get
 

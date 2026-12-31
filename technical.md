@@ -10,11 +10,13 @@ TypeScript and Vite, no framework. Two runtime dependencies: `@mediapipe/tasks-v
 
 Two loops run at different rates, because the two problems have different costs.
 
-**Sheet loop, about 7 Hz.** Grabs a 160x120 grayscale frame, finds the sheet, updates the lock. Paper moves slowly, so there is no reason to pay for it at 30 Hz.
+**Sheet loop, 12 Hz.** Grabs a 160x120 grayscale frame, finds the sheet, updates the lock, every 80 ms. A tick costs about 1.8 ms median and 7 ms worst case on a desktop, so the loop has room. Corners are smoothed with an exponential moving average and the lock is held for 700 ms when detection misses, which is what keeps the overlay steady instead of twitching.
 
 **Render loop, every animation frame.** Runs the hand model on the video element, projects the fingertip into paper space, scores contact, gates taps, draws the overlay. This is the loop that has to feel immediate.
 
 Both stop on `visibilitychange` and when the camera stream ends.
+
+Measured on rendered video with a fake camera, 90 samples at 80 ms: render loop 60 fps, sheet loop 12 Hz, no lost locks, and with a still sheet the corner movement between samples is exactly zero. With a moving sheet the corner moves 0.28% of the frame width between samples at the median, which is the sheet moving rather than jitter.
 
 ## Coordinate spaces
 
