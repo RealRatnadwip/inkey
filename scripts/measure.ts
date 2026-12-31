@@ -71,6 +71,7 @@ const tuning: CropTuning = {
   frameInterior: process.env.FRAME !== '0',
   killThroughLines: process.env.RULE !== '0',
   smoothing: Number(process.env.SMOOTH ?? 2),
+  centerOfMass: process.env.COM === '1',
 };
 console.log('tuning', JSON.stringify(tuning));
 

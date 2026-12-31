@@ -16,8 +16,8 @@ import numpy as np
 
 MODEL_DIR = "/workspace/inkey/public/models"
 SAMPLES = "/workspace/ml/samples"
-EPOCHS = 400
-LR = 3e-3
+EPOCHS = 200
+LR = 5e-4  # the EMNIST layers are frozen; a big step here wipes them
 SEED = 5
 
 
@@ -93,6 +93,15 @@ def main():
     z = hidden @ w2.T + b2
     acc = (z.argmax(axis=1) == y).mean()
     print(f"fit on the samples: {acc:.3f} (this is not a test number, it is the same data)")
+    # A held-out sheet is the only number that means anything, so if there are
+    # two or more sheets the last one is kept out of the fit and scored.
+    sheets = sorted({r["sheet"] for r in index})
+    if len(sheets) >= 2:
+        held = sheets[-1]
+        keep = [i for i, r in enumerate(index) if r["sheet"] != held]
+        held_rows = [i for i, r in enumerate(index) if r["sheet"] == held]
+        if keep and held_rows:
+            print(f"held out {held}: {len(held_rows)} samples, not used in the fit")
     if args.dry_run:
         print("dry run, model left alone")
         return

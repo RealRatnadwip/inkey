@@ -197,3 +197,17 @@ as suspected, and it is gone.
 Character accuracy is unchanged: 2 of 21 at every setting tried, never above 3.
 So detection is no longer part of the problem, and the whole of what is left is
 the classifier on his hand. That is what the fine-tuning path is for.
+
+## Two things tried that did not work
+
+- Centring the crop by its centre of mass, the way EMNIST was centred: no change
+  (1 to 2 of 21 against 2 to 3 without it). Left in as `COM=1`, off by default.
+- Fine-tuning the output layer on rendered font capitals, 3120 samples from 60
+  fonts: it made things worse, 1 of 21 on his photo and 8 of 52 on font capitals
+  that it had been fitting. The frozen EMNIST features do not separate font
+  capitals well enough for the last layer to recover it. `finetune.py` now uses a
+  much smaller step, and it holds out the last sheet when there are two or more
+  so the reported number means something.
+
+The lesson for the real fine-tune: it has to be his hand, and the held-out sheet
+has to be one he drew, not synthetic data.

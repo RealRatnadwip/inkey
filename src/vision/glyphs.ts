@@ -541,6 +541,8 @@ export interface CropTuning {
   killThroughLines: boolean;
   /** 0 leaves the crop alone, 1 thickens the strokes, 2 thickens and blurs. */
   smoothing: number;
+  /** Centre the mark by its ink, the way the training set was centred. */
+  centerOfMass: boolean;
 }
 
 export const CROP_TUNING: CropTuning = {
@@ -552,6 +554,7 @@ export const CROP_TUNING: CropTuning = {
   frameInterior: true,
   killThroughLines: true,
   smoothing: 2,
+  centerOfMass: false,
 };
 
 /** The paper enclosed by the drawn box, found by flooding the crop from its edge. */
@@ -842,6 +845,7 @@ export function glyphCropFromGray(
   // both fuse the thin gaps inside a letter, which turns B, D and R into blobs,
   // so both are optional and measured.
   let finished = pixels;
+  if (tuning.centerOfMass) finished = recenter(finished, 28, 28);
   if (tuning.smoothing >= 1) finished = grow(finished, 28, 28);
   if (tuning.smoothing >= 2) finished = boxBlur(finished, 28, 28);
   return {
@@ -907,6 +911,36 @@ export function glyphCrop(
     aspect: bw / bh,
     density: ink / (bw * bh),
   };
+}
+
+/** Moves the ink so its centre of mass sits in the middle of the frame. */
+function recenter(src: Uint8Array, width: number, height: number): Uint8Array {
+  let sum = 0;
+  let sumX = 0;
+  let sumY = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const v = src[y * width + x];
+      if (!v) continue;
+      sum += v;
+      sumX += v * x;
+      sumY += v * y;
+    }
+  }
+  if (sum === 0) return src;
+  const shiftX = Math.round(width / 2 - sumX / sum);
+  const shiftY = Math.round(height / 2 - sumY / sum);
+  if (shiftX === 0 && shiftY === 0) return src;
+  const out = new Uint8Array(src.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const nx = x + shiftX;
+      const ny = y + shiftY;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      out[ny * width + nx] = src[y * width + x];
+    }
+  }
+  return out;
 }
 
 function bilinearMask(
