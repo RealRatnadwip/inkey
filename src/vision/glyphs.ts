@@ -353,7 +353,11 @@ export function groupKeys(
   const work = new Uint8Array(mask);
   removeLongStrokes(work, width, height, Math.round(height * 0.062));
 
-  const components = findComponents(work, width, height, 12);
+  // Every threshold here is a fraction of the sheet, so the same sheet reads the
+  // same at 384 pixels wide or at 768.
+  const minArea = Math.max(6, Math.round(width * height * 6e-5));
+  const minThickness = Math.max(2, Math.round(height * 0.006));
+  const components = findComponents(work, width, height, minArea);
   if (components.length === 0) return [];
 
   const blobs: { box: Box; diagonal: number }[] = [];
@@ -362,7 +366,7 @@ export function groupKeys(
     const thin = Math.min(box.w, box.h);
     const aspect = box.w / box.h;
     const density = c.area / (box.w * box.h);
-    if (thin <= 3) continue;
+    if (thin <= minThickness) continue;
     if (aspect > 4 || aspect < 1 / 4) continue;
     if (density < 0.12) continue;
     blobs.push({ box, diagonal: Math.hypot(box.w, box.h) });
@@ -566,7 +570,7 @@ function interiorOf(
       if (y > y1) y1 = y;
     }
   }
-  if (count < 12 || x1 <= x0 || y1 <= y0) return null;
+  if (count < Math.max(8, Math.round(width * height * 0.02)) || x1 <= x0 || y1 <= y0) return null;
   return { x0, y0, x1, y1 };
 }
 

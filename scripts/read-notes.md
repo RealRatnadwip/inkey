@@ -117,3 +117,35 @@ means bigger letters, more of them above the size filters, and fewer keys.
 So the order is: make detection scale-free first (express those thresholds as
 fractions of the sheet's own letter size), then raise the warp and re-measure.
 Raising the warp on its own loses more to detection than it gains in legibility.
+
+## Detect small, warp big
+
+Done as described: the quad still comes from the 160x120 frame, but the warp is
+taken from the full 1280x960 camera frame, and the grouping thresholds are now
+fractions of the sheet (component area `width*height*6e-5`, stroke thickness
+`height*0.006`, interior size `width*height*0.02`) instead of absolute pixels.
+`PHOTO=full A4W=576` is the setting that uses it.
+
+Result: 21 keys detected, 10 of 21 letters matched, **3 of 21** correct. The same
+3 as the best number ever recorded, but now on a measurement that is not an
+alignment artifact.
+
+What the pixels bought: the 28x28 crops are legible now. B, C, E, G, P, D and K
+come out as recognisable capitals at 7x. And the classifier still answers B->j,
+C->t, E->y, G->e, P->i.
+
+So the pixel budget was real but it is not the wall. The wall is this specific
+hand. The same model reads 47 of 52 font-rendered block capitals and 255 of 300
+EMNIST samples through the same path. His letters are thin, small and wobbly, and
+no amount of crop cleaning makes them look like the training data.
+
+## The thing that would actually fix it
+
+Training data from his own hand. Twenty sheets of A to Z, photographed the same
+way, is enough to fine-tune the last layer. He is going to draw them anyway.
+
+Two smaller things still open:
+- Detection loses letters as the warp grows: 14 of 21 matched at 384, 10 at 576,
+  6 at 768. The remaining absolute thresholds in `groupKeys` are the join radius
+  floor and the pad floor.
+- `main` still carries the manual build. Nothing here has been shipped.

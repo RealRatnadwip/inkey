@@ -6,26 +6,31 @@ import { Recognizer, readKey } from '../src/vision/recognize';
 import { warpPaper } from '../src/vision/warp';
 import { invertMat3, solveHomography, type Pt } from '../src/core/homography';
 
-const W = 960;
-const H = 720;
+// PHOTO=full warps from the camera's own frame instead of a downsampled copy,
+// which is where the pixels for a readable letter come from.
+const full = process.env.PHOTO === 'full';
+const W = full ? 1280 : 960;
+const H = full ? 960 : 720;
 // The warp size decides how much ink a letter carries into the 28x28 crop.
 const A4_W = Number(process.env.A4W ?? 384);
 const A4_H = Math.round((A4_W * 543) / 384);
 
-const raw = readFileSync('/workspace/ml/photo_gray.bin');
+const raw = readFileSync(full ? '/workspace/ml/photo_gray_full.bin' : '/workspace/ml/photo_gray.bin');
 const gray = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
 
 // 160x120 box downsample, the same shape the app feeds the paper detector
 const pw = 160;
 const ph = 120;
+const stepX = W / pw;
+const stepY = H / ph;
 const small = new Uint8Array(pw * ph);
 for (let y = 0; y < ph; y++) {
   for (let x = 0; x < pw; x++) {
     let sum = 0;
     let n = 0;
-    for (let dy = 0; dy < 6; dy++) {
-      for (let dx = 0; dx < 6; dx++) {
-        sum += gray[(y * 6 + dy) * W + x * 6 + dx];
+    for (let dy = 0; dy < stepY; dy++) {
+      for (let dx = 0; dx < stepX; dx++) {
+        sum += gray[(y * stepY + dy) * W + x * stepX + dx];
         n++;
       }
     }
