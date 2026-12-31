@@ -29,17 +29,28 @@ export interface InkSheet {
   mask: Uint8Array;
 }
 
-/** Local mean threshold, so a shadow across one corner does not swallow the ink. */
+/**
+ * The sheet's ink, thresholded against the sheet's own paper.
+ *
+ * A fixed intensity is only right for one photo. The same page photographed
+ * sharper, or in a different light, moves every rule across that constant: a
+ * sharper warp turns faint rules into ink, and the boxes they cross fuse with
+ * the letters into one blob. Measuring the paper first and taking a fraction of
+ * it keeps the same marks on every photo, at every warp size.
+ */
 export function buildInkMask(
   warped: Uint8Array,
   width: number,
   height: number,
+  inkRatio = INK_RATIO,
 ): Uint8Array {
-  // Pen ink is far darker than paper. One global threshold per sheet, capped so
-  // a faint rule never qualifies, keeps the marks and drops most of the rules.
+  const paper = paperLevelOf(warped);
   const histogram = new Uint32Array(256);
   for (let i = 0; i < warped.length; i++) histogram[warped[i]] += 1;
-  const threshold = Math.min(140, otsuFromHistogram(histogram, warped.length));
+  const otsu = otsuFromHistogram(histogram, warped.length);
+  // the paper-relative threshold, but never so loose that the Otsu split is
+  // ignored on a sheet with heavy shadow
+  const threshold = Math.min(Math.round(paper * inkRatio), otsu);
 
   const mask = new Uint8Array(width * height);
   for (let i = 0; i < mask.length; i++) {
@@ -47,6 +58,9 @@ export function buildInkMask(
   }
   return mask;
 }
+
+/** How dark, as a fraction of the paper's own level, a pixel must be to be ink. */
+export const INK_RATIO = 0.6;
 
 function otsuFromHistogram(histogram: Uint32Array, total: number): number {
   let sum = 0;

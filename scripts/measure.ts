@@ -1,7 +1,7 @@
 /* Scratch harness: runs the real vision path over the photo of Ratnadwip's sheet. */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { PaperTracker } from '../src/vision/paper';
-import { buildInkMask, deskew, estimateSkew, findComponents, glyphCropFromGray, groupKeys, inkRegionOf, paperLevelOf, removeLongStrokes, removeRules, type CropTuning } from '../src/vision/glyphs';
+import { INK_RATIO, buildInkMask, deskew, estimateSkew, findComponents, glyphCropFromGray, groupKeys, inkRegionOf, paperLevelOf, removeLongStrokes, removeRules, type CropTuning } from '../src/vision/glyphs';
 import { Recognizer, readKey } from '../src/vision/recognize';
 import { warpPaper } from '../src/vision/warp';
 import { invertMat3, solveHomography, type Pt } from '../src/core/homography';
@@ -60,6 +60,8 @@ const orders: [Pt, Pt, Pt, Pt][] = portrait
       [tr, br, bl, tl],
     ];
 
+const ratio = Number(process.env.INK ?? INK_RATIO);
+
 const tuning: CropTuning = {
   darkOffset: Number(process.env.DARK ?? 16),
   lineFactor: Number(process.env.LINE ?? 1.15),
@@ -103,13 +105,13 @@ for (const corners of [orders[ORDER] ?? orders[0]]) {
   if (!paperToFrame) continue;
   const rawWarped = new Uint8Array(A4_W * A4_H);
   warpPaper(gray, W, H, paperToFrame, A4_W, A4_H, rawWarped);
-  const probe = buildInkMask(rawWarped, A4_W, A4_H);
+  const probe = buildInkMask(rawWarped, A4_W, A4_H, ratio);
   const skew = estimateSkew(probe, A4_W, A4_H);
   const warped = deskew(rawWarped, A4_W, A4_H, skew);
   console.log('skew', skew);
 
   writeFileSync(`/workspace/ml/warp_${portrait ? 'p' : 'l'}_${ORDER}.bin`, warped);
-  const mask = buildInkMask(warped, A4_W, A4_H);
+  const mask = buildInkMask(warped, A4_W, A4_H, ratio);
   const paperLevel = paperLevelOf(warped);
   console.log('paper level', paperLevel);
   removeLongStrokes(mask, A4_W, A4_H, Math.round(A4_H * 0.2));

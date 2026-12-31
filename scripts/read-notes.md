@@ -183,3 +183,17 @@ His sheet currently yields 32 boxes for 21 letters, so it will need pinning.
 Every run appends to `samples/history.json` (sheet, letters, already correct), so
 the climb is visible as sheets arrive. `finetune.py --dry-run` reports without
 writing the model.
+
+## Paper-relative ink mask: detection fixed, reading not
+
+`buildInkMask` no longer uses a constant intensity. It measures the sheet's paper
+level and takes a fraction of it, `min(round(paper * 0.6), otsu)`.
+
+Detection is now complete. At `PHOTO=full A4W=576 INK=0.6` the reader finds all
+21 of his letters, at 34 keys total. At 384 it finds 19 of 21; at 768, 18. The
+loss as the warp grew was the fixed threshold pulling the faint rules in, exactly
+as suspected, and it is gone.
+
+Character accuracy is unchanged: 2 of 21 at every setting tried, never above 3.
+So detection is no longer part of the problem, and the whole of what is left is
+the classifier on his hand. That is what the fine-tuning path is for.

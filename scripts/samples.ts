@@ -28,7 +28,7 @@ import { invertMat3, solveHomography, type Pt } from '../src/core/homography';
 
 const SHEETS = process.env.SHEETS ?? '/workspace/ml/sheets';
 const OUT = process.env.SAMPLES ?? '/workspace/ml/samples';
-const A4_W = Number(process.env.A4W ?? 576);
+const A4_W = Number(process.env.A4W ?? 576); // 576 finds all 21 of his letters
 const A4_H = Math.round((A4_W * 543) / 384);
 const DETECT_W = 160;
 const DETECT_H = 120;
