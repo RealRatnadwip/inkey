@@ -36,3 +36,21 @@ Two masks, not one.
   window level rule suppression remove the ruled line that crosses it.
 
 Nothing else is waiting on this. `main` carries the working manual build.
+
+## Later evidence, which changes the picture
+
+Hand picked boxes over six letters of the top row, so the box geometry is not in
+question, and the classifier still answered b, n, w, m, b, b. Insetting the crop
+to the inside of the box did not help either.
+
+So the gap is not only detection. Two things are true at once:
+
+1. The mask is losing letter strokes, which the zoom tiles show directly.
+2. Even a plausible crop of his handwriting is outside what this classifier
+   handles. EMNIST is clean 28x28 census handwriting; his sheet is small, thin,
+   blurred pen on a phone photo, and the domain gap is real.
+
+Before spending more on geometry, test the classifier on a handful of crops cut
+by hand from the warp and labelled correctly. If those fail, the model needs
+fine tuning on his own sheets, not a better crop. Twenty sheets of A to Z would
+be enough to fine tune the last layer, and he is going to draw them anyway.
