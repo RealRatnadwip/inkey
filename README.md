@@ -32,7 +32,7 @@ The reel that got me started showed the same idea driving a HID keyboard through
 
 - One camera cannot measure how far your fingertip is from the paper. Contact is inferred, so it needs a little tuning for your light and your paper. The touch threshold in the menu is the knob.
 - Pencil on white paper in a dim room is hard. Dark ink on a sheet that contrasts with the desk works best.
-- The hand model is a 7 MB download the first time. It is cached after that.
+- The hand model and its runtime are about 17 MB the first time finger mode starts. Nothing under /models loads on first paint, and it is cached after the first use. Screen tap mode never downloads it.
 - It is built for a phone. It runs on a desktop browser with a webcam, but holding a sheet up to a laptop camera is awkward.
 
 ## Run it

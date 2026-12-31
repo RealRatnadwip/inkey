@@ -1,6 +1,6 @@
 # Deploying inkey
 
-inkey is a static site. There is no server, no database and no environment variable. Anything that serves files over HTTPS will host it.
+inkey is a static site. No server, no database, no environment variable. Anything that serves files over HTTPS will host it.
 
 ## Build
 
@@ -13,63 +13,67 @@ npm run build
 The build writes `dist/`:
 
 - `index.html`
-- `assets/index-*.js`, `assets/index-*.css`, `assets/mediapipe-*.js`
-- `models/hand_landmarker.task` (7.5 MB)
-- `models/mediapipe-wasm/*.wasm` and `*.js` (about 19 MB across SIMD and non SIMD builds)
+- `assets/index-*.js` (38 kB), `assets/index-*.css` (5 kB), `assets/mediapipe-*.js` (131 kB)
+- `models/hand_landmarker.task` (7.8 MB)
+- `models/mediapipe-wasm/*.wasm` and `*.js`, SIMD and non SIMD builds
 
-The model files are committed under `public/models`, so a fresh clone has them. Do not delete them to save space, the hand tracker has no fallback CDN any more.
+`public/models` is 26 MB on disk because it carries both wasm variants. Only one is ever downloaded: the SIMD build on any current browser, about 9.5 MB. With the model that is roughly 17 MB the first time finger mode starts, and nothing after that because the files are cached.
 
-## Local development
+Nothing under `/models` is fetched on first paint. First paint pulls 174 kB of app code. The wasm and the hand model load when the camera starts, in finger mode only. Screen tap mode never downloads them.
+
+## Hosting: Cloudflare Pages
+
+This is the shape the other subdomains on `745482.xyz` already use, so start here.
+
+1. Cloudflare dashboard, Workers and Pages, Create, Pages, Connect to Git.
+2. Pick `RealRatnadwip/inkey`.
+3. Build settings:
+   - Framework preset: Vite
+   - Build command: `npm run build`
+   - Build output directory: `dist`
+   - Root directory: `/`
+   - Environment variables: none. If the build complains about Node, add `NODE_VERSION` set to `20`.
+4. Save and deploy. The first build gives a project URL like `inkey.pages.dev`.
+5. Test on that `pages.dev` URL before touching DNS. It is HTTPS, so the camera works, and it isolates hosting problems from DNS problems.
+6. Custom domain: Pages project, Custom domains, Set up a custom domain, enter `inkey.745482.xyz`. Because the zone is already in the same Cloudflare account, Cloudflare creates the CNAME for you. If you do it by hand, add a CNAME for `inkey` pointing at `inkey.pages.dev`, proxied, the same shape as `lumos`.
+7. Every push to the production branch redeploys. Other branches get preview URLs.
+
+`public/_headers` is copied into the build and tells Cloudflare Pages to cache `/assets/*` and `/models/*` for a year. Cloudflare also serves `.wasm` with the right MIME type out of the box.
+
+## Hosting: Vercel
+
+Vercel works the same way and stays here as the alternative. `vercel.json` sets the same cache headers for that path.
+
+1. Import `RealRatnadwip/inkey` in Vercel.
+2. Framework preset Vite, build command `npm run build`, output directory `dist`, install command `npm install`, no environment variables.
+3. Deploy, then add `inkey.745482.xyz` under Settings, Domains, and create the record Vercel shows. If DNS stays on Cloudflare, that CNAME must be set to DNS only, not proxied, or Vercel cannot issue its certificate.
+
+## Any other host
+
+Copy `dist/` to a static host that terminates TLS. Two rules: serve over HTTPS, and serve `.wasm` as `application/wasm`. Most hosts do both. nginx needs `types { application/wasm wasm; }`.
+
+## Secure context, and why the first test matters
+
+`navigator.mediaDevices.getUserMedia` only exists in a secure context. That means HTTPS, or `http://localhost` on the machine running the server. A plain `http://192.168.1.24:5173` LAN address will not work: the camera API is missing, and inkey will say so and disable the start button.
+
+So the order of testing is:
+
+1. `pages.dev` URL on the phone. HTTPS, real DNS, no certificate warnings. If this works, the app is fine.
+2. Then wire `inkey.745482.xyz` and repeat.
+
+## Local development on a phone
 
 ```bash
 npm run dev
 ```
 
-Vite starts on port 5173 with a self-signed certificate. The `--host` flag is on, so it prints a LAN address such as `https://192.168.1.24:5173`.
+Vite starts on port 5173 with a self-signed certificate and prints a LAN address such as `https://192.168.1.24:5173`. Put the phone on the same wifi, open that address, accept the certificate warning once (Android Chrome: Advanced, Proceed. iOS Safari: Show Details, visit this website), then allow the camera. This works because the certificate makes it a secure context, even though it is not trusted.
 
-To use it on a phone:
-
-1. Put the phone on the same wifi as the computer.
-2. Open the https LAN address.
-3. Accept the certificate warning. On Android Chrome, tap Advanced then Proceed. On iOS Safari, tap Show Details then visit this website.
-4. Allow the camera when asked.
-
-Camera access needs a secure context. `http://localhost` counts, plain `http://192.168.x.x` does not, which is why the dev server is HTTPS by default.
-
-## Deploy to Vercel
-
-1. Push the branch you want live.
-2. In Vercel, import the repository `RealRatnadwip/inkey`.
-3. Settings:
-   - Framework preset: Vite
-   - Root directory: `./`
-   - Build command: `npm run build`
-   - Output directory: `dist`
-   - Install command: `npm install`
-   - Environment variables: none
-4. Deploy. Vercel serves the branch URL as a preview and the production branch as production.
-
-`vercel.json` in the repo already sets long cache headers on `/assets/*` and `/models/*`, and marks the model files as immutable. They are content addressed by filename only if you rename them when they change, so bump the filename if you swap the model.
-
-## Custom domain
-
-1. Vercel, Project, Settings, Domains, add `inkey.745482.xyz`.
-2. Vercel shows the record to create. For a subdomain that is usually a CNAME from `inkey` to `cname.vercel-dns.com`.
-3. Add that record at whoever runs DNS for `745482.xyz`.
-4. Wait for verification. Vercel issues the TLS certificate once DNS resolves.
-
-Then open `https://inkey.745482.xyz` on the phone. If the camera prompt never appears, check for the padlock and that the URL starts with https.
-
-## Any other host
-
-Copy `dist/` to any static host that terminates TLS, for example Netlify, Cloudflare Pages, GitHub Pages with a custom domain, or nginx with a certificate. Two rules:
-
-- Serve over HTTPS.
-- Serve `.wasm` files with `application/wasm`. Most hosts do this already. nginx needs `types { application/wasm wasm; }`.
+If certificate warnings get in the way, use a tunnel such as `cloudflared tunnel --url http://localhost:5173`, which gives a real HTTPS hostname. Or just test on the `pages.dev` URL.
 
 ## Checklist after a deploy
 
-- The page loads with no 404s in the console for `/assets/*` or `/models/*`.
+- No 404s in the console for `/assets/*` or `/models/*`.
 - The camera starts and the sheet outline appears within a second or two.
 - `Scan sheet` finds the boxes you drew.
 - Tapping a drawn key puts a character in the box.
@@ -77,10 +81,10 @@ Copy `dist/` to any static host that terminates TLS, for example Netlify, Cloudf
 
 ## Troubleshooting
 
-**Camera does not start.** The page must be https. Embedded webviews in some apps block the camera entirely, open the URL in the real browser.
+**Camera does not start.** Not a secure context, or an embedded webview that blocks the camera. Open the URL in the real browser.
 
-**Hand model fails to load.** Check `/models/hand_landmarker.task` returns 200 and has type `application/octet-stream`. If the file 404s, the deploy dropped `public/models`. Switch the input mode to screen tap in the menu to keep using the app without the model.
+**Hand model fails to load.** Check `/models/hand_landmarker.task` returns 200. If it 404s, the deploy dropped `public/models`. Switch to screen tap in the menu and the app still types.
 
-**The outline never locks.** The sheet needs to be brighter than the desk and bigger than about a tenth of the frame. If it still will not lock, use `Set corners by hand` and tap the four corners.
+**The outline never locks.** The sheet has to be brighter than the desk and cover more than a tenth of the frame. Otherwise use `Set corners by hand`.
 
 **It types while my finger is in the air.** Raise the touch threshold in the menu. Lower it if taps are missed.
