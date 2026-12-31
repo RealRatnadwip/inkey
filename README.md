@@ -71,6 +71,47 @@ src/app.ts       the two loops and all the wiring
 
 `technical.md` has the detail. `deployment.md` covers hosting and the domain.
 
+## The reader, and the samples it learns from
+
+Reading the sheet is off by default. Menu, Reader, "Read keys" turns it on: the
+app then guesses each key and flags the ones it is unsure about, and Fix offers
+the reader's own candidates as one-tap chips.
+
+The reader is off because it is not good on everyone's handwriting yet. On the
+sheet it was built against it reads 3 of 21 letters, and everything upstream of
+the classifier is measured and correct: all 21 letters are found, the crop is
+taken from the right place, the drawn box and the ruled lines are removed. The
+classifier is what fails, and what it needs is samples of the hand that will use
+it.
+
+So the app collects them. Every key labelled by hand (through Fix, or the Labels
+list) saves one sample: the 28x28 crop the reader saw, with the character he gave
+it. What that means in practice:
+
+- **Stored on this device, in IndexedDB**, under the database `inkey-samples`.
+  Nothing is uploaded. A sheet scanned on the phone keeps its samples on the
+  phone.
+- One sample per character per sheet, so scanning the same sheet again does not
+  pile up duplicates. The better reading wins, and a fresh one replaces a stale
+  one after two weeks.
+- Only characters: special keys like Space and Enter are not samples.
+- Menu, "Export samples" writes one JSON file to his downloads. Menu, "Clear
+  samples" deletes them.
+- Labelling never waits on this. If storage is full or blocked, the label still
+  lands and the sample is dropped.
+
+Turning an export into a fine-tuned model:
+
+```bash
+python3 scripts/import_samples.py ~/Downloads/inkey-samples-YYYY-MM-DD.json
+python3 scripts/finetune.py
+```
+
+`finetune.py` fits the output layer on the samples, keeps the EMNIST layers, and
+holds out the last whole sheet when there is more than one so the reported number
+means something. With a single sheet it will overfit, which is why the samples
+keep accumulating as he uses the app.
+
 ## Status
 
 Working, and tested end to end against a rendered sheet with a fake camera: 29 hand drawn keys found, labels restored, taps typed the right characters, copy and clear work. The part that needs a real phone is the fingertip contact score, which is tuned by hand on device.

@@ -12,7 +12,7 @@ import { TapGate, contactScore } from './input/contact';
 import { applyLayout, findMatchingLayout, saveLayout } from './store';
 import { FrameSampler } from './vision/frame';
 import { PaperTracker, type PaperLock } from './vision/paper';
-import { buildInkMask, groupKeys, paperLevelOf, removeRules, type KeyBox } from './vision/glyphs';
+import { buildInkMask, glyphCropFromGray, groupKeys, paperLevelOf, removeRules, type KeyBox } from './vision/glyphs';
 import { Recognizer, readKey } from './vision/recognize';
 import { warpPaper } from './vision/warp';
 import { HandTracker } from './vision/hand';
@@ -25,6 +25,14 @@ import {
 import { projectPoint } from './core/homography';
 import { clamp } from './core/geometry';
 import { renderFixer, renderLabels, renderMenu, renderSetup } from './ui/panels';
+import {
+  clearSamples as clearStoredSamples,
+  countSamples,
+  exportSamples as exportStoredSamples,
+  recordSample,
+  sheetIdFor,
+} from './learn/samples';
+import { loadSettings, saveSettings, type Settings } from './settings';
 import type { Pt } from './core/homography';
 
 const PROC_W = 160;
@@ -47,6 +55,8 @@ interface ScanResult {
   keys: Key[];
   score: number;
   corners: [Pt, Pt, Pt, Pt];
+  /** The 28x28 crop behind each key, in the same order, for the sample store. */
+  crops: (Uint8Array | null)[];
 }
 
 export class InkeyApp {
@@ -85,6 +95,11 @@ export class InkeyApp {
   recognizer: Recognizer | null = null;
   lastScan: { keys: number; read: number; flagged: number } | null = null;
   private readerLoading: Promise<Recognizer | null> | null = null;
+  private settings: Settings = loadSettings();
+  private sampleCount = 0;
+  /** Crops of the current sheet, keyed by key id, so a hand label can be saved. */
+  private cropsByKey = new Map<string, Uint8Array | null>();
+  private sheetId = 'sheet';
 
   private source: CanvasImageSource = this.video;
   private sourceWidth = 0;
@@ -128,6 +143,9 @@ export class InkeyApp {
 
     this.openSetup();
     this.render();
+    void countSamples().then((total) => {
+      this.sampleCount = total;
+    });
 
     if (!window.isSecureContext) {
       this.setStatus('HTTPS needed');
@@ -404,8 +422,15 @@ export class InkeyApp {
     removeRules(mask, A4_W, A4_H);
     const boxes: KeyBox[] = groupKeys(mask, A4_W, A4_H, warped);
 
+    const crops: (Uint8Array | null)[] = [];
     const keys: Key[] = boxes.map((box) => {
-      const guess = readKey(this.recognizer, box, warped, A4_W, A4_H, paper);
+      const crop = box.glyphs[0]
+        ? glyphCropFromGray(warped, A4_W, A4_H, box.glyphs[0], paper)
+        : null;
+      crops.push(crop ? new Uint8Array(crop.pixels) : null);
+      const guess = this.settings.reader
+        ? readKey(this.recognizer, box, warped, A4_W, A4_H, paper)
+        : { label: '', kind: 'char' as const, confidence: 0, flagged: true, candidates: [], note: 'reader off' };
       return {
         id: '',
         x: box.x,
@@ -426,7 +451,7 @@ export class InkeyApp {
     // beat the right one that finds twenty
     let score = 0;
     for (const key of keys) score += key.confidence ?? 0;
-    return { keys, score, corners };
+    return { keys, score, corners, crops };
   }
 
   async scanSheet(): Promise<void> {
@@ -445,7 +470,7 @@ export class InkeyApp {
 
     this.setStatus('Reading the sheet');
     this.closeSheet();
-    await this.ensureRecognizer();
+    if (this.settings.reader) await this.ensureRecognizer();
 
     let best: ScanResult | null = null;
     for (const corners of this.cornerCandidates(this.lock.corners)) {
@@ -462,6 +487,8 @@ export class InkeyApp {
     const matched = findMatchingLayout(best.keys);
     const keys = matched ? applyLayout(best.keys, matched) : best.keys;
     this.keys = keys.map((key, index) => ({ ...key, id: `k${index + 1}` }));
+    this.cropsByKey = new Map(this.keys.map((key, index) => [key.id, best?.crops[index] ?? null]));
+    this.sheetId = sheetIdFor(this.keys);
     this.phase = 'ready';
     this.fixMode = false;
     this.tapGate.reset();
@@ -550,6 +577,7 @@ export class InkeyApp {
     const key = this.keys[index];
     if (!key) return;
     const parsed = parseLabel(raw);
+    this.rememberSample(key, parsed);
     key.label = parsed.label;
     key.kind = parsed.kind;
     key.flagged = false;
@@ -575,10 +603,32 @@ export class InkeyApp {
     const key = this.keys[index];
     if (!key) return;
     const parsed = parseLabel(raw);
+    this.rememberSample(key, parsed);
     key.label = parsed.label;
     key.kind = parsed.kind;
     key.flagged = false;
     this.render();
+  }
+
+  /**
+   * Saves the crop behind a key he labelled by hand, so his own use of the app
+   * builds the training set for his handwriting. Single characters only: a key
+   * holding a word is not a glyph.
+   */
+  private rememberSample(key: Key, parsed: { label: string; kind: Key['kind'] }): void {
+    if (parsed.kind !== 'char') return;
+    const char = parsed.label.trim();
+    if (char.length !== 1) return;
+    const crop = this.cropsByKey.get(key.id);
+    if (!crop) return;
+    void recordSample({
+      sheet: this.sheetId,
+      char,
+      pixels: crop,
+      confidence: key.confidence ?? 0,
+    }).then(() => countSamples().then((n) => {
+      this.sampleCount = n;
+    }));
   }
 
   setKind(index: number, kind: Key['kind']): void {
@@ -748,6 +798,35 @@ export class InkeyApp {
     this.sheet.hidden = false;
   }
 
+  /**
+   * Hands him one file of every sample this device has, in the format the
+   * fine-tuning path reads. Nothing leaves the device unless he asks for this.
+   */
+  private async exportSamples(): Promise<void> {
+    const { json, count, sheets } = await exportStoredSamples();
+    if (count === 0) {
+      this.toast('No samples yet. Label a few keys by hand first.');
+      return;
+    }
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `inkey-samples-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    this.toast(`Exported ${count} samples from ${sheets} sheet${sheets === 1 ? '' : 's'}`);
+  }
+
+  private async clearSamples(): Promise<void> {
+    await clearStoredSamples();
+    this.sampleCount = 0;
+    this.toast('Samples cleared');
+    this.openMenu();
+  }
+
   openMenu(): void {
     this.sheetTitle.textContent = 'Menu';
     this.sheetBody.replaceChildren(
@@ -764,6 +843,16 @@ export class InkeyApp {
         reader: this.recognizer
           ? `${Math.round(this.recognizer.testAccuracy * 100)}% on EMNIST`
           : 'not loaded',
+        readerOn: this.settings.reader,
+        samples: this.sampleCount,
+        onReader: (on) => {
+          this.settings = { ...this.settings, reader: on };
+          saveSettings(this.settings);
+          if (on) void this.ensureRecognizer();
+          this.openMenu();
+        },
+        onExportSamples: () => void this.exportSamples(),
+        onClearSamples: () => void this.clearSamples(),
         demo: this.demo,
         onSensitivity: (value) => {
           this.sensitivity = value;

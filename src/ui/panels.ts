@@ -202,8 +202,13 @@ export interface MenuProps {
   paper: string;
   hand: string;
   reader: string;
+  readerOn: boolean;
+  samples: number;
   lastScan: { keys: number; read: number; flagged: number } | null;
   demo: boolean;
+  onReader: (on: boolean) => void;
+  onExportSamples: () => void;
+  onClearSamples: () => void;
   onSensitivity: (value: number) => void;
   onMode: (mode: 'hand' | 'screen') => void;
   onSetup: () => void;
@@ -250,6 +255,33 @@ export function renderMenu(props: MenuProps): DocumentFragment {
     value.textContent = next.toFixed(2);
     props.onSensitivity(next);
   });
+
+  fragment.append(
+    row(
+      'Reader',
+      h('div', { class: 'segmented' }, [
+        h('button', {
+          class: `seg ${props.readerOn ? '' : 'is-on'}`,
+          type: 'button',
+          text: 'Off',
+          onclick: () => props.onReader(false),
+        }),
+        h('button', {
+          class: `seg ${props.readerOn ? 'is-on' : ''}`,
+          type: 'button',
+          text: 'Read keys',
+          onclick: () => props.onReader(true),
+        }),
+      ]),
+    ),
+  );
+  fragment.append(
+    h('p', { class: 'note' }, [
+      props.readerOn
+        ? 'The reader guesses each key and flags the ones it is unsure about. Tap Fix to correct one; every correction is saved on this device as a sample for its training.'
+        : 'Every key is labelled by hand, as before. Turn the reader on to have it guess and flag instead.',
+    ]),
+  );
 
   fragment.append(row('Touch threshold', slider, value));
   fragment.append(
@@ -313,6 +345,28 @@ export function renderMenu(props: MenuProps): DocumentFragment {
       }),
     ]),
   );
+  fragment.append(
+    h('div', { class: 'btn-row' }, [
+      h('button', {
+        class: 'btn',
+        type: 'button',
+        text: props.samples > 0 ? `Export ${props.samples} samples` : 'Export samples',
+        onclick: props.onExportSamples,
+      }),
+      h('button', {
+        class: 'btn btn-ghost',
+        type: 'button',
+        text: 'Clear samples',
+        onclick: props.onClearSamples,
+      }),
+    ]),
+  );
+  fragment.append(
+    h('p', { class: 'note' }, [
+      'Samples stay on this device: one 28x28 crop for every key you label by hand. Export them to train the reader on your handwriting.',
+    ]),
+  );
+
   fragment.append(
     h('div', { class: 'btn-row' }, [
       h('button', {
