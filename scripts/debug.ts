@@ -28,7 +28,6 @@ warpPaper(gray, W, H, p2f, A4_W, A4_H, warped);
 writeFileSync('/workspace/ml/dbg_warp.bin', warped);
 
 const mask = buildInkMask(warped, A4_W, A4_H);
-removeLongStrokes(mask, A4_W, A4_H, Math.round(A4_H * 0.2));
 writeFileSync('/workspace/ml/dbg_mask.bin', mask.map(v => v*255));
 const keys = groupKeys(mask, A4_W, A4_H, warped);
 const rec = await Recognizer.load('http://127.0.0.1:4173/models');

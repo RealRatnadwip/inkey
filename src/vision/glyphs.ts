@@ -454,49 +454,37 @@ export function groupKeys(
   height: number,
   warped: Uint8Array,
 ): KeyBox[] {
-  // Nothing is removed from the mask. Instead every connected stroke is judged
-  // on its shape: a box side and a rule fragment are long and thin, a box
-  // outline is hollow and encloses another stroke, and a letter is compact and
-  // solid. Only the last kind survives, so a box never has to be detected as an
-  // object and open or bracket boxes cannot break anything.
-  const components = findComponents(mask, width, height, 20);
+  // Detection runs on a copy with the long straight strokes removed: box sides
+  // and rules both go, and what is left marks where the characters are. The
+  // caller's mask is left untouched, so the glyph crop is taken from the full
+  // ink and a letter never loses the stroke that the line remover took with it.
+  const work = new Uint8Array(mask);
+  removeLongStrokes(work, width, height, Math.round(height * 0.062));
+
+  const components = findComponents(work, width, height, 12);
   if (components.length === 0) return [];
 
-  const all = components.map(boxOf);
-
-  const compact: { box: Box; diagonal: number }[] = [];
-  for (let i = 0; i < components.length; i++) {
-    const c = components[i];
-    const box = all[i];
+  const blobs: { box: Box; diagonal: number }[] = [];
+  for (const c of components) {
+    const box = boxOf(c);
+    const thin = Math.min(box.w, box.h);
     const aspect = box.w / box.h;
     const density = c.area / (box.w * box.h);
-    const thin = Math.min(box.w, box.h);
-    if (thin <= 4) continue;
-    if (aspect > 3.6 || aspect < 0.28) continue;
-    if (density < 0.13) continue;
-    // a stroke that encloses another stroke is a box, not a character
-    const encloses = all.some(
-      (other, j) =>
-        j !== i &&
-        other.x > box.x - 1 &&
-        other.y > box.y - 1 &&
-        other.x + other.w < box.x + box.w + 1 &&
-        other.y + other.h < box.y + box.h + 1 &&
-        other.w * other.h < box.w * box.h * 0.6,
-    );
-    if (encloses) continue;
-    compact.push({ box, diagonal: Math.hypot(box.w, box.h) });
+    if (thin <= 3) continue;
+    if (aspect > 4 || aspect < 1 / 4) continue;
+    if (density < 0.12) continue;
+    blobs.push({ box, diagonal: Math.hypot(box.w, box.h) });
   }
-  if (compact.length === 0) return [];
+  if (blobs.length === 0) return [];
 
-  const diagonals = compact.map((b) => b.diagonal).sort((a, b) => a - b);
+  const diagonals = blobs.map((b) => b.diagonal).sort((a, b) => a - b);
   const median = diagonals[Math.floor(diagonals.length / 2)];
-  const letters = compact.filter(
+  const letters = blobs.filter(
     (b) => b.diagonal >= median * 0.6 && b.diagonal <= median * 1.8,
   );
   if (letters.length === 0) return [];
 
-  const join = Math.max(3, median * 0.22);
+  const join = Math.max(4, median * 0.28);
   const parent = letters.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   for (let i = 0; i < letters.length; i++) {
@@ -521,6 +509,9 @@ export function groupKeys(
 
   const keys = [...groups.values()].map((box) => {
     const pad = Math.max(3, Math.round(Math.min(box.w, box.h) * 0.26));
+    // the crop region carries a margin, and glyphCrop then tightens to the ink
+    // inside it, so a letter that touches its box side is never sliced
+    const margin = Math.max(4, Math.round(Math.min(box.w, box.h) * 0.35));
     return {
       box: {
         x: Math.max(0, box.x - pad),
@@ -528,7 +519,14 @@ export function groupKeys(
         w: box.w + pad * 2,
         h: box.h + pad * 2,
       },
-      glyphs: [{ ...box }],
+      glyphs: [
+        {
+          x: Math.max(0, box.x - margin),
+          y: Math.max(0, box.y - margin),
+          w: box.w + margin * 2,
+          h: box.h + margin * 2,
+        },
+      ],
     };
   });
 
@@ -597,6 +595,7 @@ export function glyphCrop(
   const x1 = Math.min(width, Math.ceil((box.x + box.w) * width) + 2);
   const y1 = Math.min(height, Math.ceil((box.y + box.h) * height) + 2);
 
+
   let minX = x1;
   let minY = y1;
   let maxX = -1;
@@ -632,7 +631,11 @@ export function glyphCrop(
     }
   }
 
-  const blurred = boxBlur(pixels, 28, 28);
+  // The classifier was trained on strokes about two pixels wide at this size.
+  // A photographed pen stroke scaled down to fit is thinner than that, so it is
+  // grown back before it is read.
+  const grown = grow(pixels, 28, 28);
+  const blurred = boxBlur(grown, 28, 28);
   return {
     pixels: blurred,
     aspect: bw / bh,
@@ -662,6 +665,27 @@ function bilinearMask(
     at(x0, y0 + 1) * (1 - tx) * ty +
     at(x0 + 1, y0 + 1) * tx * ty
   );
+}
+
+function grow(src: Uint8Array, width: number, height: number): Uint8Array {
+  const out = new Uint8Array(src.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let max = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= height) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= width) continue;
+          const v = src[ny * width + nx];
+          if (v > max) max = v;
+        }
+      }
+      out[y * width + x] = max;
+    }
+  }
+  return out;
 }
 
 function boxBlur(src: Uint8Array, width: number, height: number): Uint8Array {
