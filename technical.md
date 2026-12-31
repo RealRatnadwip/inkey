@@ -117,6 +117,10 @@ The menu shows loop fps and the live contact score. On a mid range Android phone
 - **Camera refused or busy.** Mapped to a specific message with the fix, not a raw `DOMException`.
 - **Phone locks.** The loop stops and the overlay freezes. A wake lock is requested while the app is open.
 
+## Not in this build
+
+Automatic character recognition. There is a trained glyph classifier and a browser side inference path on the `read` branch, but the crop geometry that turns a photographed key into a 28x28 input is still wrong, so it is not wired into this build and accuracy on a real sheet is zero. Keys here are labelled by hand.
+
 ## Testing
 
 `npm test` runs Vitest over the pure modules: homography round trips, quad ordering, hull and max area quad, sheet detection on synthetic frames, key extraction on a synthetic sheet including a wonky quadrilateral, warp direction, label parsing, modifier layers, hit testing, contact scoring and the tap gate. 30 tests, no DOM needed except the storage one.

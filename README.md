@@ -74,4 +74,7 @@ src/app.ts       the two loops and all the wiring
 
 ## Status
 
+Automatic character recognition is in progress on the `read` branch and is not part of this build. This build labels keys by hand, once per sheet, and remembers them. Everything below about reading the sheet refers to finding and tracking it, not to reading what is written on it.
+
+
 Working, and tested end to end against a rendered sheet with a fake camera: 29 hand drawn keys found, labels restored, taps typed the right characters, copy and clear work. The part that needs a real phone is the fingertip contact score, which is tuned by hand on device.
