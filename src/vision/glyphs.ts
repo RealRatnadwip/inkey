@@ -454,72 +454,85 @@ export function groupKeys(
   height: number,
   warped: Uint8Array,
 ): KeyBox[] {
-  const { verticals, horizontals } = findStrokes(mask, width, height);
+  // Nothing is removed from the mask. Instead every connected stroke is judged
+  // on its shape: a box side and a rule fragment are long and thin, a box
+  // outline is hollow and encloses another stroke, and a letter is compact and
+  // solid. Only the last kind survives, so a box never has to be detected as an
+  // object and open or bracket boxes cannot break anything.
+  const components = findComponents(mask, width, height, 20);
+  if (components.length === 0) return [];
 
-  const sideMax = height * 0.28;
-  const sides = verticals.filter((s) => s.to - s.from <= sideMax && s.to - s.from >= 18);
-  const caps = horizontals.filter((s) => s.to - s.from <= width * 0.35 && s.to - s.from >= 18);
+  const all = components.map(boxOf);
 
-  const boxes: Box[] = [];
-  for (let i = 0; i < sides.length; i++) {
-    for (let j = i + 1; j < sides.length; j++) {
-      const a = sides[i];
-      const b = sides[j];
-      const gap = Math.abs(a.at - b.at);
-      if (gap < width * 0.05 || gap > width * 0.26) continue;
-      const top = Math.max(a.from, b.from);
-      const bottom = Math.min(a.to, b.to);
-      const overlap = bottom - top;
-      if (overlap < 18) continue;
-      const left = Math.min(a.at, b.at);
-      const right = Math.max(a.at, b.at);
+  const compact: { box: Box; diagonal: number }[] = [];
+  for (let i = 0; i < components.length; i++) {
+    const c = components[i];
+    const box = all[i];
+    const aspect = box.w / box.h;
+    const density = c.area / (box.w * box.h);
+    const thin = Math.min(box.w, box.h);
+    if (thin <= 4) continue;
+    if (aspect > 3.6 || aspect < 0.28) continue;
+    if (density < 0.13) continue;
+    // a stroke that encloses another stroke is a box, not a character
+    const encloses = all.some(
+      (other, j) =>
+        j !== i &&
+        other.x > box.x - 1 &&
+        other.y > box.y - 1 &&
+        other.x + other.w < box.x + box.w + 1 &&
+        other.y + other.h < box.y + box.h + 1 &&
+        other.w * other.h < box.w * box.h * 0.6,
+    );
+    if (encloses) continue;
+    compact.push({ box, diagonal: Math.hypot(box.w, box.h) });
+  }
+  if (compact.length === 0) return [];
 
-      const covers = (c: Stroke) =>
-        c.from <= left + gap * 0.35 && c.to >= right - gap * 0.35;
-      const capTop = caps.some((c) => c.at >= top - 10 && c.at <= top + 14 && covers(c));
-      const capBottom = caps.some((c) => c.at >= bottom - 14 && c.at <= bottom + 10 && covers(c));
-      const tallEnough = overlap >= height * 0.05;
-      if (!capTop && !capBottom && !tallEnough) continue;
+  const diagonals = compact.map((b) => b.diagonal).sort((a, b) => a - b);
+  const median = diagonals[Math.floor(diagonals.length / 2)];
+  const letters = compact.filter(
+    (b) => b.diagonal >= median * 0.6 && b.diagonal <= median * 1.8,
+  );
+  if (letters.length === 0) return [];
 
-      boxes.push({ x: left, y: top, w: gap, h: overlap });
+  const join = Math.max(3, median * 0.22);
+  const parent = letters.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (let i = 0; i < letters.length; i++) {
+    for (let j = i + 1; j < letters.length; j++) {
+      const a = letters[i].box;
+      const b = letters[j].box;
+      const gapX = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
+      const gapY = Math.max(0, Math.max(a.y - (b.y + b.h), b.y - (a.y + a.h)));
+      if (gapX > join || gapY > join) continue;
+      const rootA = find(i);
+      const rootB = find(j);
+      if (rootA !== rootB) parent[rootB] = rootA;
     }
   }
 
-  // keep the innermost box where boxes overlap, drop duplicates
-  const kept: Box[] = [];
-  for (const box of boxes.sort((a, b) => a.w * a.h - b.w * b.h)) {
-    const duplicate = kept.some((other) => {
-      const ix = Math.max(box.x, other.x);
-      const iy = Math.max(box.y, other.y);
-      const ax = Math.min(box.x + box.w, other.x + other.w);
-      const ay = Math.min(box.y + box.h, other.y + other.h);
-      if (ax <= ix || ay <= iy) return false;
-      return (ax - ix) * (ay - iy) > Math.min(box.w * box.h, other.w * other.h) * 0.5;
-    });
-    if (!duplicate) kept.push(box);
+  const groups = new Map<number, Box>();
+  for (let i = 0; i < letters.length; i++) {
+    const root = find(i);
+    const existing = groups.get(root);
+    groups.set(root, existing ? union(existing, letters[i].box) : { ...letters[i].box });
   }
 
-  const withGlyphs = kept
-    .map((box) => {
-      const insetX = Math.max(2, Math.round(box.w * 0.12));
-      const insetY = Math.max(2, Math.round(box.h * 0.12));
-      const interior = {
-        x: box.x + insetX,
-        y: box.y + insetY,
-        w: box.w - insetX * 2,
-        h: box.h - insetY * 2,
-      };
-      let ink = 0;
-      for (let y = interior.y; y < interior.y + interior.h; y++) {
-        for (let x = interior.x; x < interior.x + interior.w; x++) {
-          if (mask[y * width + x]) ink += 1;
-        }
-      }
-      return { box, glyphs: ink >= 10 ? [{ ...interior }] : [] };
-    })
-    .filter((key) => key.box.w >= width * 0.05 && key.box.h >= height * 0.02);
+  const keys = [...groups.values()].map((box) => {
+    const pad = Math.max(3, Math.round(Math.min(box.w, box.h) * 0.26));
+    return {
+      box: {
+        x: Math.max(0, box.x - pad),
+        y: Math.max(0, box.y - pad),
+        w: box.w + pad * 2,
+        h: box.h + pad * 2,
+      },
+      glyphs: [{ ...box }],
+    };
+  });
 
-  const ordered = sortReadingOrder(withGlyphs);
+  const ordered = sortReadingOrder(keys);
 
   return ordered.map((key) => ({
     x: key.box.x / width,
