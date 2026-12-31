@@ -8,8 +8,9 @@ import { invertMat3, solveHomography, type Pt } from '../src/core/homography';
 
 const W = 960;
 const H = 720;
-const A4_W = 384;
-const A4_H = 543;
+// The warp size decides how much ink a letter carries into the 28x28 crop.
+const A4_W = Number(process.env.A4W ?? 384);
+const A4_H = Math.round((A4_W * 543) / 384);
 
 const raw = readFileSync('/workspace/ml/photo_gray.bin');
 const gray = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -159,7 +160,9 @@ if (best) {
   const wrong: string[] = [];
   const missing: string[] = [];
   for (const letter of truth) {
-    const at = TRUTH_POS[letter];
+    const scale = A4_W / 384;
+    const base = TRUTH_POS[letter];
+    const at = base ? [base[0] * scale, base[1] * scale] : undefined;
     if (!at) continue;
     let bestDist = Infinity;
     let bestIdx = -1;
@@ -170,7 +173,7 @@ if (best) {
         bestIdx = i;
       }
     }
-    if (bestIdx < 0 || bestDist > 22) {
+    if (bestIdx < 0 || bestDist > 22 * scale) {
       missing.push(letter);
       continue;
     }

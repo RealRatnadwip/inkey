@@ -104,3 +104,16 @@ the classifier:
    thing that could move the number, and it costs one constant.
 2. Re-measure. If letters survive at 2x, the frame interior matters less.
 3. Then detection: seven letters are not boxed at all.
+
+## The 2x warp, tried
+
+`A4W=576` (a 1.5x warp) with the frame interior and the rule filter gives 3 of
+21 on the 8 letters it still boxes, which is the best character number so far
+but on half the letters. `A4W=768` is worse again: 2 letters matched. Detection
+falls apart because the grouping thresholds are in absolute pixels - the long
+stroke length, the minimum component area, the join radius - so a bigger warp
+means bigger letters, more of them above the size filters, and fewer keys.
+
+So the order is: make detection scale-free first (express those thresholds as
+fractions of the sheet's own letter size), then raise the warp and re-measure.
+Raising the warp on its own loses more to detection than it gains in legibility.
