@@ -149,3 +149,37 @@ Two smaller things still open:
   6 at 768. The remaining absolute thresholds in `groupKeys` are the join radius
   floor and the pad floor.
 - `main` still carries the manual build. Nothing here has been shipped.
+
+## Scale-free floors, and what the resolution loss really is
+
+Every pixel floor in `glyphs.ts` now comes from `sheetScale(height)`: the join
+radius, the pad, the crop margin, the component area, the stroke thickness, the
+row tolerance, the interior size, the line kernels. Nothing left is a fixed
+pixel count tuned at 384.
+
+Detection still loses letters as the warp grows: 14 of 21 matched at 384, 10 at
+576, 6 at 768. So the floors were not the cause. The components themselves merge:
+at 768 the boxes that survive measure 80x88 and 181x71 pixels, which is a box, a
+rule and a letter fused into one blob, and the size band then throws it away.
+The ink mask is still `min(140, otsu)`, an absolute intensity, and a sharper warp
+from the full camera frame puts more of the faint rules under that threshold.
+Next step is a mask thresholded against the sheet's own paper level.
+
+## Fine tuning path, ready
+
+Three commands, run end to end on his existing photo:
+
+    python3 scripts/prepare_sheets.py /downloads/sheet-*.jpg   # photos -> gray dumps
+    npx vite-node scripts/samples.ts                           # detect, warp, cut crops
+    python3 scripts/finetune.py                                # train the output layer
+
+`samples.ts` runs the real detection and warp, cuts the same 28x28 crop the
+reader sees, and writes `samples/index.json` with each crop's label, the model's
+current guess and its box. Labels come from reading order (A, B, C...), which is
+right while detection finds exactly the letters and wrong the moment it finds a
+stray one; `samples/labels.json` pins a sheet's labels by hand when that happens.
+His sheet currently yields 32 boxes for 21 letters, so it will need pinning.
+
+Every run appends to `samples/history.json` (sheet, letters, already correct), so
+the climb is visible as sheets arrive. `finetune.py --dry-run` reports without
+writing the model.

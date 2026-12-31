@@ -162,8 +162,8 @@ export function removeRules(mask: Uint8Array, width: number, height: number): vo
   }
 
   const kill = new Uint8Array(mask.length);
-  const minVerticalRun = Math.max(14, Math.round(height * 0.03));
-  const minHorizontalRun = Math.max(14, Math.round(width * 0.03));
+  const minVerticalRun = Math.max(sheetScale(height).medium, Math.round(height * 0.03));
+  const minHorizontalRun = Math.max(sheetScale(height).medium, Math.round(width * 0.03));
 
   for (let x = 0; x < width; x++) {
     if (!columnRule[x]) continue;
@@ -355,8 +355,9 @@ export function groupKeys(
 
   // Every threshold here is a fraction of the sheet, so the same sheet reads the
   // same at 384 pixels wide or at 768.
-  const minArea = Math.max(6, Math.round(width * height * 6e-5));
-  const minThickness = Math.max(2, Math.round(height * 0.006));
+  const floors = sheetScale(height);
+  const minArea = Math.max(floors.medium, Math.round(width * height * 6e-5));
+  const minThickness = floors.small;
   const components = findComponents(work, width, height, minArea);
   if (components.length === 0) return [];
 
@@ -380,7 +381,7 @@ export function groupKeys(
   );
   if (letters.length === 0) return [];
 
-  const join = Math.max(4, median * 0.28);
+  const join = Math.max(floors.small, median * 0.28);
   const parent = letters.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   for (let i = 0; i < letters.length; i++) {
@@ -404,10 +405,10 @@ export function groupKeys(
   }
 
   const keys = [...groups.values()].map((box) => {
-    const pad = Math.max(3, Math.round(Math.min(box.w, box.h) * 0.26));
+    const pad = Math.max(floors.small, Math.round(Math.min(box.w, box.h) * 0.26));
     // the crop region carries a margin, and glyphCrop then tightens to the ink
     // inside it, so a letter that touches its box side is never sliced
-    const margin = Math.max(4, Math.round(Math.min(box.w, box.h) * 0.35));
+    const margin = Math.max(floors.medium, Math.round(Math.min(box.w, box.h) * 0.35));
     return {
       box: {
         x: Math.max(0, box.x - pad),
@@ -448,7 +449,7 @@ export function sortReadingOrder<T extends { box: Box }>(keys: T[]): T[] {
   if (keys.length === 0) return [];
   const heights = keys.map((k) => k.box.h).sort((a, b) => a - b);
   const medianHeight = heights[Math.floor(heights.length / 2)];
-  const tolerance = Math.max(6, medianHeight * 0.55);
+  const tolerance = Math.max(sheetScale(medianHeight).tiny, medianHeight * 0.55);
 
   const rows: { y: number; items: T[] }[] = [];
   for (const key of [...keys].sort((a, b) => a.box.y - b.box.y)) {
@@ -480,6 +481,23 @@ export interface GlyphCrop {
 }
 
 /** The paper's own brightness, so a dim photo still separates ink from paper. */
+/**
+ * Pixel floors that follow the sheet. A warp twice as wide has strokes, gaps and
+ * glyphs twice as big, so any fixed pixel minimum that was tuned at 384 quietly
+ * deletes real ink at 768. Everything that needs a minimum takes it from here.
+ */
+export function sheetScale(height: number): {
+  tiny: number;
+  small: number;
+  medium: number;
+} {
+  return {
+    tiny: Math.max(1, Math.round(height * 0.002)),
+    small: Math.max(2, Math.round(height * 0.006)),
+    medium: Math.max(3, Math.round(height * 0.011)),
+  };
+}
+
 export function paperLevelOf(gray: Uint8Array): number {
   const histogram = new Uint32Array(256);
   for (let i = 0; i < gray.length; i++) histogram[gray[i]] += 1;
@@ -570,7 +588,7 @@ function interiorOf(
       if (y > y1) y1 = y;
     }
   }
-  if (count < Math.max(8, Math.round(width * height * 0.02)) || x1 <= x0 || y1 <= y0) return null;
+  if (count < Math.max(sheetScale(height).medium, Math.round(width * height * 0.02)) || x1 <= x0 || y1 <= y0) return null;
   return { x0, y0, x1, y1 };
 }
 
@@ -604,10 +622,11 @@ export function inkRegionOf(
   paper: number,
   tuning: CropTuning = CROP_TUNING,
 ): InkRegion | null {
-  const x0 = Math.max(0, Math.floor(box.x * width) - 2);
-  const y0 = Math.max(0, Math.floor(box.y * height) - 2);
-  const x1 = Math.min(width, Math.ceil((box.x + box.w) * width) + 2);
-  const y1 = Math.min(height, Math.ceil((box.y + box.h) * height) + 2);
+  const edge = sheetScale(height).tiny;
+  const x0 = Math.max(0, Math.floor(box.x * width) - edge);
+  const y0 = Math.max(0, Math.floor(box.y * height) - edge);
+  const x1 = Math.min(width, Math.ceil((box.x + box.w) * width) + edge);
+  const y1 = Math.min(height, Math.ceil((box.y + box.h) * height) + edge);
   const cw = x1 - x0;
   const ch = y1 - y0;
   if (cw <= 0 || ch <= 0) return null;
@@ -643,7 +662,7 @@ export function inkRegionOf(
   // Only runs longer than any letter is wide are erased. The crop is the letter
   // plus a small margin, so a run that crosses the whole crop cannot be part of
   // the letter: it is a drawn box side or a ruled line.
-  const killHorizontal = Math.max(4, Math.round(cw * tuning.lineFactor));
+  const killHorizontal = Math.max(sheetScale(ch).small, Math.round(cw * tuning.lineFactor));
   for (let y = 0; y < ch; y++) {
     let start = -1;
     for (let x = 0; x <= cw; x++) {
@@ -659,7 +678,7 @@ export function inkRegionOf(
   }
 
   if (tuning.verticalFactor > 0) {
-    const killVertical = Math.max(4, Math.round(ch * tuning.verticalFactor));
+    const killVertical = Math.max(sheetScale(ch).small, Math.round(ch * tuning.verticalFactor));
     for (let x = 0; x < cw; x++) {
       let start = -1;
       for (let y = 0; y <= ch; y++) {
@@ -825,10 +844,11 @@ export function glyphCrop(
   height: number,
   box: Box,
 ): GlyphCrop | null {
-  const x0 = Math.max(0, Math.floor(box.x * width) - 2);
-  const y0 = Math.max(0, Math.floor(box.y * height) - 2);
-  const x1 = Math.min(width, Math.ceil((box.x + box.w) * width) + 2);
-  const y1 = Math.min(height, Math.ceil((box.y + box.h) * height) + 2);
+  const edge = sheetScale(height).tiny;
+  const x0 = Math.max(0, Math.floor(box.x * width) - edge);
+  const y0 = Math.max(0, Math.floor(box.y * height) - edge);
+  const x1 = Math.min(width, Math.ceil((box.x + box.w) * width) + edge);
+  const y1 = Math.min(height, Math.ceil((box.y + box.h) * height) + edge);
 
 
   let minX = x1;
