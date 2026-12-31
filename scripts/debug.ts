@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { PaperTracker } from '../src/vision/paper';
-import { buildInkMask, glyphCrop, groupKeys, removeLongStrokes } from '../src/vision/glyphs';
+import { buildInkMask, glyphCropFromGray, groupKeys, paperLevelOf, removeLongStrokes } from '../src/vision/glyphs';
 import { Recognizer, readKey } from '../src/vision/recognize';
 import { warpPaper } from '../src/vision/warp';
 import { invertMat3, solveHomography, type Pt } from '../src/core/homography';
@@ -29,16 +29,17 @@ writeFileSync('/workspace/ml/dbg_warp.bin', warped);
 
 const mask = buildInkMask(warped, A4_W, A4_H);
 writeFileSync('/workspace/ml/dbg_mask.bin', mask.map(v => v*255));
+const paperLevel = paperLevelOf(warped);
 const keys = groupKeys(mask, A4_W, A4_H, warped);
 const rec = await Recognizer.load('http://127.0.0.1:4173/models');
 const boxes: number[][] = [];
 const crops: number[] = [];
 for (const key of keys) {
   boxes.push([key.x*A4_W, key.y*A4_H, key.w*A4_W, key.h*A4_H]);
-  const g = readKey(rec, key, mask, A4_W, A4_H);
+  const g = readKey(rec, key, warped, A4_W, A4_H, paperLevel);
   console.log(`${boxes.length}: box=${boxes[boxes.length-1].map(v=>v.toFixed(0)).join(',')} glyphs=${key.glyphs.length} label=${g.label} conf=${g.confidence.toFixed(2)} note=${g.note}`);
   if (key.glyphs[0]) {
-    const c = glyphCrop(mask, A4_W, A4_H, key.glyphs[0]);
+    const c = glyphCropFromGray(warped, A4_W, A4_H, key.glyphs[0], paperLevel);
     if (c) crops.push(...Array.from(c.pixels));
   }
 }

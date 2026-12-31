@@ -12,7 +12,7 @@ import { TapGate, contactScore } from './input/contact';
 import { applyLayout, findMatchingLayout, saveLayout } from './store';
 import { FrameSampler } from './vision/frame';
 import { PaperTracker, type PaperLock } from './vision/paper';
-import { buildInkMask, groupKeys, removeRules, type KeyBox } from './vision/glyphs';
+import { buildInkMask, groupKeys, paperLevelOf, removeRules, type KeyBox } from './vision/glyphs';
 import { Recognizer, readKey } from './vision/recognize';
 import { warpPaper } from './vision/warp';
 import { HandTracker } from './vision/hand';
@@ -400,11 +400,12 @@ export class InkeyApp {
   private analyse(corners: [Pt, Pt, Pt, Pt]): ScanResult {
     const warped = this.warpFor(corners);
     const mask = buildInkMask(warped, A4_W, A4_H);
+    const paper = paperLevelOf(warped);
     removeRules(mask, A4_W, A4_H);
     const boxes: KeyBox[] = groupKeys(mask, A4_W, A4_H, warped);
 
     const keys: Key[] = boxes.map((box) => {
-      const guess = readKey(this.recognizer, box, mask, A4_W, A4_H);
+      const guess = readKey(this.recognizer, box, warped, A4_W, A4_H, paper);
       return {
         id: '',
         x: box.x,

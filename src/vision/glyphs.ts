@@ -315,29 +315,6 @@ export function findComponents(
   return components;
 }
 
-function unusedDilate2(mask: Uint8Array, width: number, height: number, radius: number): Uint8Array {
-  let current = new Uint8Array(mask);
-  for (let pass = 0; pass < radius; pass++) {
-    const next = new Uint8Array(current);
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const idx = y * width + x;
-        if (current[idx]) continue;
-        if (
-          (x > 0 && current[idx - 1]) ||
-          (x < width - 1 && current[idx + 1]) ||
-          (y > 0 && current[idx - width]) ||
-          (y < height - 1 && current[idx + width])
-        ) {
-          next[idx] = 1;
-        }
-      }
-    }
-    current = next;
-  }
-  return current;
-}
-
 function boxOf(c: Component): Box {
   return { x: c.minX, y: c.minY, w: c.maxX - c.minX + 1, h: c.maxY - c.minY + 1 };
 }
@@ -351,91 +328,6 @@ function union(a: Box, b: Box): Box {
     w: Math.max(a.x + a.w, b.x + b.w) - x,
     h: Math.max(a.y + a.h, b.y + b.h) - y,
   };
-}
-
-/**
- * Finds the keys and the glyph inside each one.
- *
- * A closed box is one stroke that surrounds its glyph, so a key is any stroke
- * that has another stroke sitting inside it. A box drawn as two brackets, or a
- * box left open, has no surrounding stroke, so a character standing on its own
- * becomes a key by itself. Both routes end up with the same thing: the mark you
- * drew, plus a small margin to aim at.
- */
-interface Stroke {
-  at: number;
-  from: number;
-  to: number;
-  thickness: number;
-}
-
-/**
- * Straight strokes, found by run length rather than by component, because a pen
- * gap or a ruled line crossing a box breaks a component without breaking the
- * stroke. Short strokes are the sides of a box; very long ones are rules.
- */
-function findStrokes(mask: Uint8Array, width: number, height: number): {
-  verticals: Stroke[];
-  horizontals: Stroke[];
-} {
-  const verticals: Stroke[] = [];
-  const horizontals: Stroke[] = [];
-
-  const collect = (
-    outer: number,
-    inner: number,
-    read: (a: number, b: number) => number,
-    out: Stroke[],
-    maxThickness: number,
-  ) => {
-    const runs: { at: number; from: number; to: number }[] = [];
-    for (let a = 0; a < outer; a++) {
-      let start = -1;
-      for (let b = 0; b <= inner; b++) {
-        const on = b < inner && read(a, b) === 1;
-        if (on && start < 0) start = b;
-        if (!on && start >= 0) {
-          if (b - start >= 16) runs.push({ at: a, from: start, to: b - 1 });
-          start = -1;
-        }
-      }
-    }
-    // merge runs in neighbouring columns with overlapping extents
-    const used = new Array(runs.length).fill(false);
-    for (let i = 0; i < runs.length; i++) {
-      if (used[i]) continue;
-      used[i] = true;
-      let atMin = runs[i].at;
-      let atMax = runs[i].at;
-      let from = runs[i].from;
-      let to = runs[i].to;
-      let grew = true;
-      while (grew) {
-        grew = false;
-        for (let j = 0; j < runs.length; j++) {
-          if (used[j]) continue;
-          const r = runs[j];
-          if (r.at < atMin - 1 || r.at > atMax + 1) continue;
-          const overlap = Math.min(to, r.to) - Math.max(from, r.from);
-          const shorter = Math.min(to - from, r.to - r.from) + 1;
-          if (overlap < shorter * 0.6) continue;
-          used[j] = true;
-          atMin = Math.min(atMin, r.at);
-          atMax = Math.max(atMax, r.at);
-          from = Math.min(from, r.from);
-          to = Math.max(to, r.to);
-          grew = true;
-        }
-      }
-      const thickness = atMax - atMin + 1;
-      if (thickness > maxThickness) continue;
-      out.push({ at: (atMin + atMax) / 2, from, to, thickness });
-    }
-  };
-
-  collect(width, height, (x, y) => mask[y * width + x], verticals, 10);
-  collect(height, width, (y, x) => mask[y * width + x], horizontals, 10);
-  return { verticals, horizontals };
 }
 
 /**
@@ -583,6 +475,345 @@ export interface GlyphCrop {
   density: number;
 }
 
+/** The paper's own brightness, so a dim photo still separates ink from paper. */
+export function paperLevelOf(gray: Uint8Array): number {
+  const histogram = new Uint32Array(256);
+  for (let i = 0; i < gray.length; i++) histogram[gray[i]] += 1;
+  const target = gray.length * 0.85;
+  let seen = 0;
+  for (let value = 0; value < 256; value++) {
+    seen += histogram[value];
+    if (seen >= target) return value;
+  }
+  return 235;
+}
+
+export interface CropTuning {
+  /** How far below the paper level a pixel counts as ink. */
+  darkOffset: number;
+  /** A horizontal run this far across the crop is a line, not a letter. */
+  lineFactor: number;
+  /** Take the paper level from this crop rather than from the whole sheet. */
+  localPaper: boolean;
+  /** A vertical run this far down the crop is a line, not a letter. 0 keeps all. */
+  verticalFactor: number;
+  /** Ignore ink that runs into the edge of the crop, which is the drawn frame. */
+  dropEdgeInk: boolean;
+  /** Keep only the ink inside the drawn box's own interior. */
+  frameInterior: boolean;
+  /** Erase vertical lines that carry on past the box, which are the sheet's rules. */
+  killThroughLines: boolean;
+  /** 0 leaves the crop alone, 1 thickens the strokes, 2 thickens and blurs. */
+  smoothing: number;
+}
+
+export const CROP_TUNING: CropTuning = {
+  darkOffset: 44,
+  lineFactor: 0.92,
+  localPaper: true,
+  verticalFactor: 0,
+  dropEdgeInk: false,
+  frameInterior: true,
+  killThroughLines: true,
+  smoothing: 2,
+};
+
+/** The paper enclosed by the drawn box, found by flooding the crop from its edge. */
+function interiorOf(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+): { x0: number; y0: number; x1: number; y1: number } | null {
+  const outside = new Uint8Array(width * height);
+  const stack = new Int32Array(width * height);
+  let top = 0;
+  const push = (idx: number) => {
+    if (outside[idx] || mask[idx]) return;
+    outside[idx] = 1;
+    stack[top++] = idx;
+  };
+  for (let x = 0; x < width; x++) {
+    push(x);
+    push((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y++) {
+    push(y * width);
+    push(y * width + width - 1);
+  }
+  while (top > 0) {
+    const idx = stack[--top];
+    const x = idx % width;
+    const y = (idx / width) | 0;
+    if (x > 0) push(idx - 1);
+    if (x < width - 1) push(idx + 1);
+    if (y > 0) push(idx - width);
+    if (y < height - 1) push(idx + width);
+  }
+
+  let x0 = width;
+  let y0 = height;
+  let x1 = -1;
+  let y1 = -1;
+  let count = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      if (mask[idx] || outside[idx]) continue;
+      count += 1;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+  }
+  if (count < 12 || x1 <= x0 || y1 <= y0) return null;
+  return { x0, y0, x1, y1 };
+}
+
+export interface InkRegion {
+  x0: number;
+  y0: number;
+  width: number;
+  height: number;
+  mask: Uint8Array;
+  minX: number;
+  minY: number;
+  inkWidth: number;
+  inkHeight: number;
+  ink: number;
+}
+
+/**
+ * The ink inside one key, cleaned locally.
+ *
+ * Everything here happens inside the key's own crop, so a ruled line is never
+ * touched anywhere else on the sheet and the boxes keep their shape. Inside the
+ * crop only long horizontal runs go: a drawn box side and a rule are
+ * horizontal, while a letter's strokes are not. Verticals stay, because the
+ * long down stroke of a letter is often the longest thing in its own box.
+ */
+export function inkRegionOf(
+  warped: Uint8Array,
+  width: number,
+  height: number,
+  box: Box,
+  paper: number,
+  tuning: CropTuning = CROP_TUNING,
+): InkRegion | null {
+  const x0 = Math.max(0, Math.floor(box.x * width) - 2);
+  const y0 = Math.max(0, Math.floor(box.y * height) - 2);
+  const x1 = Math.min(width, Math.ceil((box.x + box.w) * width) + 2);
+  const y1 = Math.min(height, Math.ceil((box.y + box.h) * height) + 2);
+  const cw = x1 - x0;
+  const ch = y1 - y0;
+  if (cw <= 0 || ch <= 0) return null;
+
+  // A phone photo of a sheet is never evenly lit, so the paper level inside
+  // this one crop beats the level of the whole sheet. The crop is small and the
+  // letter fills little of it, so its bright end is paper.
+  let paperLevel = paper;
+  if (tuning.localPaper) {
+    const histogram = new Uint32Array(256);
+    for (let y = 0; y < ch; y++) {
+      for (let x = 0; x < cw; x++) histogram[warped[(y0 + y) * width + (x0 + x)]] += 1;
+    }
+    const target = cw * ch * 0.9;
+    let seen = 0;
+    for (let value = 0; value < 256; value++) {
+      seen += histogram[value];
+      if (seen >= target) {
+        paperLevel = value;
+        break;
+      }
+    }
+  }
+
+  const threshold = paperLevel - tuning.darkOffset;
+  const mask = new Uint8Array(cw * ch);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      mask[y * cw + x] = warped[(y0 + y) * width + (x0 + x)] <= threshold ? 1 : 0;
+    }
+  }
+
+  // Only runs longer than any letter is wide are erased. The crop is the letter
+  // plus a small margin, so a run that crosses the whole crop cannot be part of
+  // the letter: it is a drawn box side or a ruled line.
+  const killHorizontal = Math.max(4, Math.round(cw * tuning.lineFactor));
+  for (let y = 0; y < ch; y++) {
+    let start = -1;
+    for (let x = 0; x <= cw; x++) {
+      const on = x < cw && mask[y * cw + x] === 1;
+      if (on && start < 0) start = x;
+      if (!on && start >= 0) {
+        if (x - start >= killHorizontal) {
+          for (let k = start; k < x; k++) mask[y * cw + k] = 0;
+        }
+        start = -1;
+      }
+    }
+  }
+
+  if (tuning.verticalFactor > 0) {
+    const killVertical = Math.max(4, Math.round(ch * tuning.verticalFactor));
+    for (let x = 0; x < cw; x++) {
+      let start = -1;
+      for (let y = 0; y <= ch; y++) {
+        const on = y < ch && mask[y * cw + x] === 1;
+        if (on && start < 0) start = y;
+        if (!on && start >= 0) {
+          if (y - start >= killVertical) {
+            for (let k = start; k < y; k++) mask[k * cw + x] = 0;
+          }
+          start = -1;
+        }
+      }
+    }
+  }
+
+  if (tuning.frameInterior || tuning.killThroughLines) {
+    const interior = interiorOf(mask, cw, ch);
+    if (interior) {
+      // No margin: the frame sits just outside the paper it encloses, so the
+      // interior itself is already the drawing area and the frame falls away.
+      const ex0 = interior.x0;
+      const ey0 = interior.y0;
+      const ex1 = interior.x1;
+      const ey1 = interior.y1;
+      if (tuning.frameInterior) {
+        for (let y = 0; y < ch; y++) {
+          for (let x = 0; x < cw; x++) {
+            if (x < ex0 || x > ex1 || y < ey0 || y > ey1) mask[y * cw + x] = 0;
+          }
+        }
+      }
+      if (tuning.killThroughLines) {
+        const span = interior.y1 - interior.y0 + 1;
+        for (let x = ex0; x <= ex1; x++) {
+          let columnInk = 0;
+          for (let y = interior.y0; y <= interior.y1; y++) columnInk += mask[y * cw + x];
+          if (columnInk < span * 0.7) continue;
+          // a rule keeps going above and below the box; a letter does not
+          let carriesOn = false;
+          for (const y of [interior.y0 - 2, interior.y1 + 2]) {
+            if (y < 0 || y >= ch) continue;
+            if (mask[y * cw + x]) carriesOn = true;
+          }
+          if (!carriesOn) continue;
+          for (let y = interior.y0; y <= interior.y1; y++) mask[y * cw + x] = 0;
+        }
+      }
+    }
+  }
+
+  if (tuning.dropEdgeInk) {
+    const seen = new Uint8Array(cw * ch);
+    const stack = new Int32Array(cw * ch);
+    for (let start = 0; start < cw * ch; start++) {
+      if (!mask[start] || seen[start]) continue;
+      let top = 0;
+      stack[top++] = start;
+      seen[start] = 1;
+      const cells: number[] = [];
+      let touches = false;
+      while (top > 0) {
+        const idx = stack[--top];
+        cells.push(idx);
+        const x = idx % cw;
+        const y = (idx / cw) | 0;
+        if (x === 0 || y === 0 || x === cw - 1 || y === ch - 1) touches = true;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= ch) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx;
+            if (nx < 0 || nx >= cw) continue;
+            const n = ny * cw + nx;
+            if (!mask[n] || seen[n]) continue;
+            seen[n] = 1;
+            stack[top++] = n;
+          }
+        }
+      }
+      if (touches) for (const idx of cells) mask[idx] = 0;
+    }
+  }
+
+  let minX = cw;
+  let minY = ch;
+  let maxX = -1;
+  let maxY = -1;
+  let ink = 0;
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      if (!mask[y * cw + x]) continue;
+      ink += 1;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+
+  return {
+    x0,
+    y0,
+    width: cw,
+    height: ch,
+    mask,
+    minX,
+    minY,
+    inkWidth: maxX - minX + 1,
+    inkHeight: maxY - minY + 1,
+    ink,
+  };
+}
+
+/** Builds the 28x28 input the classifier was trained on, from the cleaned crop. */
+export function glyphCropFromGray(
+  warped: Uint8Array,
+  width: number,
+  height: number,
+  box: Box,
+  paper: number,
+  tuning: CropTuning = CROP_TUNING,
+): GlyphCrop | null {
+  const region = inkRegionOf(warped, width, height, box, paper, tuning);
+  if (!region) return null;
+
+  const bw = region.inkWidth;
+  const bh = region.inkHeight;
+  const scale = 20 / Math.max(bw, bh);
+  const outW = Math.max(1, Math.round(bw * scale));
+  const outH = Math.max(1, Math.round(bh * scale));
+  const offX = Math.floor((28 - outW) / 2);
+  const offY = Math.floor((28 - outH) / 2);
+
+  const pixels = new Uint8Array(28 * 28);
+  for (let y = 0; y < outH; y++) {
+    const sy = region.minY + (y + 0.5) / scale;
+    for (let x = 0; x < outW; x++) {
+      const sx = region.minX + (x + 0.5) / scale;
+      const v = bilinearMask(region.mask, region.width, region.height, sx, sy);
+      pixels[(y + offY) * 28 + (x + offX)] = Math.round(v * 255);
+    }
+  }
+
+  // The classifier was trained on strokes about two pixels wide at this size,
+  // so a photographed pen stroke may need growing back. Blurring and growing
+  // both fuse the thin gaps inside a letter, which turns B, D and R into blobs,
+  // so both are optional and measured.
+  let finished = pixels;
+  if (tuning.smoothing >= 1) finished = grow(finished, 28, 28);
+  if (tuning.smoothing >= 2) finished = boxBlur(finished, 28, 28);
+  return {
+    pixels: finished,
+    aspect: bw / bh,
+    density: region.ink / (bw * bh),
+  };
+}
+
 /** Builds the 28x28 input the classifier was trained on. */
 export function glyphCrop(
   mask: Uint8Array,
@@ -631,9 +862,6 @@ export function glyphCrop(
     }
   }
 
-  // The classifier was trained on strokes about two pixels wide at this size.
-  // A photographed pen stroke scaled down to fit is thinner than that, so it is
-  // grown back before it is read.
   const grown = grow(pixels, 28, 28);
   const blurred = boxBlur(grown, 28, 28);
   return {

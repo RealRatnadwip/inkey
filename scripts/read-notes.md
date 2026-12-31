@@ -54,3 +54,53 @@ Before spending more on geometry, test the classifier on a handful of crops cut
 by hand from the warp and labelled correctly. If those fail, the model needs
 fine tuning on his own sheets, not a better crop. Twenty sheets of A to Z would
 be enough to fine tune the last layer, and he is going to draw them anyway.
+
+## Measured properly, and the local crop is not the cap
+
+The number below is from `scripts/measure.ts` on the photo of his sheet, with
+each letter on the sheet matched to the nearest detected box instead of trusting
+reading order.
+
+- Detected keys: 25, of which 14 land on one of the 21 letters. Seven letters
+  are never boxed (C G J K Q S U).
+- Character accuracy: 0 to 2 of 21, over a sweep of crop thresholds, line
+  removal settings and both models.
+- The earlier "3 of 21" was an alignment artifact. Stray keys from the ribbon at
+  the top and the writing in the margin sorted first, so every letter was
+  compared against the wrong guess. 3 was luck, not reading.
+
+What the crop now does, per his instruction: box interior with margin, paper
+level taken inside that crop, only runs longer than a letter is wide erased, and
+nothing outside the box touched. The drawn frame is removed by flooding the crop
+from its edge and keeping only the paper it encloses, because his pad is ruled
+with vertical lines and his boxes are tilted, so no run length filter catches the
+box sides.
+
+Two more things are ruled out by measurement:
+
+- The model is not broken. The same classifier, through the same inference path,
+  scores 255 of 300 on EMNIST test images. On his letters it reads A as g or x,
+  D as g or 8, E as n or m. It is a domain gap, not a bug.
+- A retrain with augmentation aimed at this sheet (thinner strokes, camera blur,
+  tilt, shear, wider scale) reached 84% on EMNIST and 86% on uppercase, and
+  changed nothing on his photo: still 0 to 2 of 21.
+
+## Where the loss actually is
+
+The 28x28 crops are legible only sometimes. Rendered at 7x, H and B survive and
+are read correctly; A, E, M, P, R come out as blobs. Two causes, both upstream of
+the classifier:
+
+1. Resolution. The warp is 384x543 for a whole A4 sheet, so a letter is about 14
+   by 20 pixels before it is scaled into 28x28. There is not enough ink in that
+   for a thin pen stroke to survive, whatever the threshold does.
+2. The frame. His letters sit close to their drawn boxes and often touch them, so
+   the frame's inner edge and the letter end up in the same component. Cropping
+   the interior loses the strokes that touch the frame.
+
+## Next, in order
+
+1. Warp at 2x (768x1086) and keep the 28x28 normalisation. This is the cheapest
+   thing that could move the number, and it costs one constant.
+2. Re-measure. If letters survive at 2x, the frame interior matters less.
+3. Then detection: seven letters are not boxed at all.

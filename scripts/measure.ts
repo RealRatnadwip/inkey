@@ -1,7 +1,7 @@
 /* Scratch harness: runs the real vision path over the photo of Ratnadwip's sheet. */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { PaperTracker } from '../src/vision/paper';
-import { buildInkMask, deskew, estimateSkew, findComponents, glyphCrop, groupKeys, removeLongStrokes, removeRules } from '../src/vision/glyphs';
+import { buildInkMask, deskew, estimateSkew, findComponents, glyphCropFromGray, groupKeys, inkRegionOf, paperLevelOf, removeLongStrokes, removeRules, type CropTuning } from '../src/vision/glyphs';
 import { Recognizer, readKey } from '../src/vision/recognize';
 import { warpPaper } from '../src/vision/warp';
 import { invertMat3, solveHomography, type Pt } from '../src/core/homography';
@@ -54,6 +54,18 @@ const orders: [Pt, Pt, Pt, Pt][] = portrait
       [tr, br, bl, tl],
     ];
 
+const tuning: CropTuning = {
+  darkOffset: Number(process.env.DARK ?? 16),
+  lineFactor: Number(process.env.LINE ?? 1.15),
+  localPaper: process.env.LOCAL !== '0',
+  verticalFactor: Number(process.env.VERT ?? 0),
+  dropEdgeInk: process.env.EDGE === '1',
+  frameInterior: process.env.FRAME !== '0',
+  killThroughLines: process.env.RULE !== '0',
+  smoothing: Number(process.env.SMOOTH ?? 2),
+};
+console.log('tuning', JSON.stringify(tuning));
+
 const recognizer = await Recognizer.load('http://127.0.0.1:4173/models');
 const paper: Pt[] = [
   { x: 0, y: 0 },
@@ -63,9 +75,23 @@ const paper: Pt[] = [
 ];
 
 const truth = 'ABCDEFGHIJKLMNOPQRSTU'.split('');
-let best: { score: number; labels: string[]; keys: number; glyphs: number[]; crops: number[] } | null = null;
+let best: { score: number; labels: string[]; keys: number; glyphs: number[]; crops: number[]; regions: number[]; meta: number[][]; centers: number[][] } | null = null;
 
-for (const corners of orders) {
+// Where each letter actually sits on the rectified sheet, read off the warp by
+// eye. Used only by this harness, to match a detected key to the letter it
+// belongs to instead of trusting reading order.
+const TRUTH_POS: Record<string, [number, number]> = {
+  A: [65, 235], B: [120, 228], C: [178, 228], D: [233, 218], E: [285, 213], F: [335, 213],
+  G: [93, 313], H: [138, 308], I: [185, 303], J: [233, 303], K: [278, 295], L: [330, 298],
+  M: [125, 385], N: [173, 383], O: [220, 380], P: [273, 370], Q: [315, 373],
+  R: [115, 450], S: [178, 445], T: [233, 443], U: [295, 433],
+};
+
+// ORDER picks which corner assignment is measured. The harness measures the
+// reader, so it is pinned to the upright warp; choosing an orientation is a
+// separate problem from reading a letter.
+const ORDER = Number(process.env.ORDER ?? 0);
+for (const corners of [orders[ORDER] ?? orders[0]]) {
   const frameToPaper = solveHomography(corners, paper);
   const paperToFrame = frameToPaper ? invertMat3(frameToPaper) : null;
   if (!paperToFrame) continue;
@@ -76,22 +102,34 @@ for (const corners of orders) {
   const warped = deskew(rawWarped, A4_W, A4_H, skew);
   console.log('skew', skew);
 
-  writeFileSync(`/workspace/ml/warp_${portrait ? 'p' : 'l'}_${corners === orders[0] ? 0 : 1}.bin`, warped);
+  writeFileSync(`/workspace/ml/warp_${portrait ? 'p' : 'l'}_${ORDER}.bin`, warped);
   const mask = buildInkMask(warped, A4_W, A4_H);
+  const paperLevel = paperLevelOf(warped);
+  console.log('paper level', paperLevel);
   removeLongStrokes(mask, A4_W, A4_H, Math.round(A4_H * 0.2));
-  writeFileSync(`/workspace/ml/mask_${corners === orders[0] ? 0 : 1}.bin`, mask.map((v) => v * 255));
+  writeFileSync(`/workspace/ml/mask_${ORDER}.bin`, mask.map((v) => v * 255));
   const keys = groupKeys(mask, A4_W, A4_H, warped);
   const labels: string[] = [];
+  const centers: number[][] = [];
   const crops: number[] = [];
+  const regions: number[] = [];
+  const meta: number[][] = [];
   let score = 0;
   const glyphs: number[] = [];
   for (const key of keys) {
     if (key.glyphs[0]) {
-      const c = glyphCrop(mask, A4_W, A4_H, key.glyphs[0]);
+      const c = glyphCropFromGray(warped, A4_W, A4_H, key.glyphs[0], paperLevel, tuning);
       if (c) crops.push(...Array.from(c.pixels));
+      const r = inkRegionOf(warped, A4_W, A4_H, key.glyphs[0], paperLevel, tuning);
+      if (r) {
+        meta.push([r.width, r.height, regions.length / 1]);
+        regions.push(...Array.from(r.mask));
+        meta[meta.length - 1][2] = regions.length - r.width * r.height;
+      }
     }
-    const guess = readKey(recognizer, key, mask, A4_W, A4_H);
+    const guess = readKey(recognizer, key, warped, A4_W, A4_H, paperLevel, tuning);
     labels.push(guess.label);
+    centers.push([(key.x + key.w / 2) * A4_W, (key.y + key.h / 2) * A4_H]);
     glyphs.push(key.glyphs.length);
     score += guess.confidence;
   }
@@ -106,19 +144,44 @@ for (const corners of orders) {
     'boxes:',
     keys.map((k) => `${(k.x * A4_W).toFixed(0)},${(k.y * A4_H).toFixed(0)},${(k.w * A4_W).toFixed(0)}x${(k.h * A4_H).toFixed(0)}`).join(' '),
   );
-  if (!best || score > best.score) best = { score, labels, keys: keys.length, glyphs, crops };
+  if (!best || score > best.score) best = { score, labels, keys: keys.length, glyphs, crops, regions, meta, centers };
 }
 
 if (best) {
   writeFileSync('/workspace/ml/crops.bin', Uint8Array.from(best.crops));
-  const n = Math.min(best.labels.length, truth.length);
+  writeFileSync('/workspace/ml/regions.bin', Uint8Array.from(best.regions));
+  writeFileSync('/workspace/ml/regions.json', JSON.stringify(best.meta));
+  // Match each letter on the sheet to the nearest detected key, so a stray key
+  // from the ribbon or the margin does not shift every letter after it.
+  let matched = 0;
   let correct = 0;
+  const matchedPairs: { letter: string; guess: string; index: number; dist: number }[] = [];
   const wrong: string[] = [];
-  for (let i = 0; i < n; i++) {
-    if (best.labels[i].toLowerCase() === truth[i].toLowerCase()) correct++;
-    else wrong.push(`${truth[i]}->${best.labels[i]}`);
+  const missing: string[] = [];
+  for (const letter of truth) {
+    const at = TRUTH_POS[letter];
+    if (!at) continue;
+    let bestDist = Infinity;
+    let bestIdx = -1;
+    for (let i = 0; i < best.centers.length; i++) {
+      const d = Math.hypot(best.centers[i][0] - at[0], best.centers[i][1] - at[1]);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0 || bestDist > 22) {
+      missing.push(letter);
+      continue;
+    }
+    matched++;
+    matchedPairs.push({ letter, guess: best.labels[bestIdx], index: bestIdx, dist: Math.round(bestDist) });
+    if (best.labels[bestIdx].toLowerCase() === letter.toLowerCase()) correct++;
+    else wrong.push(`${letter}->${best.labels[bestIdx]}(${bestDist.toFixed(0)}px)`);
   }
-  console.log(`\nDETECTED ${best.keys} keys, TRUTH ${truth.length}`);
+  console.log(`\nDETECTED ${best.keys} keys, TRUTH ${truth.length}, MATCHED ${matched}`);
   console.log(`CHAR ACC ${correct}/${truth.length} = ${(correct / truth.length).toFixed(3)}`);
+  writeFileSync('/workspace/ml/matched.json', JSON.stringify(matchedPairs));
+  console.log('missing:', missing.join(' ') || 'none');
   console.log('wrong:', wrong.join(' '));
 }

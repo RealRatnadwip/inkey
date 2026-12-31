@@ -1,5 +1,5 @@
 import type { GlyphCrop, KeyBox } from './glyphs';
-import { glyphCrop } from './glyphs';
+import { CROP_TUNING, glyphCropFromGray, type CropTuning } from './glyphs';
 import type { KeyKind } from '../keyboard/keys';
 
 export interface Candidate {
@@ -326,9 +326,11 @@ function levenshtein(a: string, b: string): number {
 export function readKey(
   recognizer: Recognizer | null,
   key: KeyBox,
-  mask: Uint8Array,
+  warped: Uint8Array,
   width: number,
   height: number,
+  paper: number,
+  tuning: CropTuning = CROP_TUNING,
 ): KeyGuess {
   if (key.glyphs.length === 0) {
     return {
@@ -342,7 +344,7 @@ export function readKey(
   }
 
   if (key.glyphs.length === 1) {
-    const crop = glyphCrop(mask, width, height, key.glyphs[0]);
+    const crop = glyphCropFromGray(warped, width, height, key.glyphs[0], paper, tuning);
     if (!crop) {
       return {
         label: '',
@@ -390,7 +392,7 @@ export function readKey(
   const wide = isWordLike(key.glyphs);
   if (!wide) {
     const merged = mergeGlyphs(key.glyphs);
-    const crop = glyphCrop(mask, width, height, merged);
+    const crop = glyphCropFromGray(warped, width, height, merged, paper, tuning);
     if (!crop || !recognizer) {
       return {
         label: '',
@@ -427,7 +429,7 @@ export function readKey(
   let word = '';
   let worst = 1;
   for (const glyph of key.glyphs) {
-    const crop = glyphCrop(mask, width, height, glyph);
+    const crop = glyphCropFromGray(warped, width, height, glyph, paper, tuning);
     if (!crop) continue;
     const guess = recognizer.classify(crop);
     word += guess.label;
