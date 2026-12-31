@@ -15,7 +15,6 @@ declare global {
       setMode: (mode: 'hand' | 'screen') => void;
       screenOf: (x: number, y: number) => { x: number; y: number } | null;
       save: () => void;
-      screenOf: (x: number, y: number) => { x: number; y: number } | null;
     };
   }
 }
@@ -60,5 +59,4 @@ window.__inkey = {
     app.mode = mode;
   },
   save: () => app.saveAndUse(),
-  screenOf: (x: number, y: number) => app.screenOf(x, y),
 };
