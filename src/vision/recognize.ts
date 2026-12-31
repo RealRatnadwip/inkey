@@ -105,7 +105,7 @@ export class Recognizer {
     for (let i = 0; i < w1Count; i++) this.w1[i] = int8[i] * scale1;
 
     let offset = w1Count;
-    this.b1 = new Float32Array(buffer.slice(buffer.byteOffset + offset, buffer.byteOffset + offset + this.hidden * 4));
+    this.b1 = new Float32Array(buffer.slice(offset, offset + this.hidden * 4));
     offset += this.hidden * 4;
 
     const int8b = new Int8Array(buffer, offset, w2Count);
@@ -114,9 +114,7 @@ export class Recognizer {
     for (let i = 0; i < w2Count; i++) this.w2[i] = int8b[i] * scale2;
     offset += w2Count;
 
-    this.b2 = new Float32Array(
-      buffer.slice(buffer.byteOffset + offset, buffer.byteOffset + offset + meta.classes.length * 4),
-    );
+    this.b2 = new Float32Array(buffer.slice(offset, offset + meta.classes.length * 4));
 
     this.activations = new Float32Array(this.hidden);
     this.logits = new Float32Array(meta.classes.length);
@@ -442,6 +440,9 @@ export function readKey(
     if (!best || distance < best.distance) best = { word: candidate, distance };
   }
 
+  if (!best) {
+    return { label: '', kind: 'char', confidence: 0, flagged: true, candidates: [], note: 'nothing readable' };
+  }
   const allowed = Math.max(1, Math.floor(best.word.length * 0.34));
   if (best && best.distance <= allowed) {
     const confidence = Math.min(0.9, 0.55 + 0.35 * (1 - best.distance / allowed));

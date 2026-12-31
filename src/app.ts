@@ -29,6 +29,7 @@ const PROC_W = 160;
 const PROC_H = 120;
 const SCAN_W = 960;
 const SCAN_H = 720;
+const PAPER_INTERVAL_MS = 80;
 const A4_W = 384;
 const A4_H = 543;
 
@@ -78,7 +79,11 @@ export class InkeyApp {
   private toastTimer: number | null = null;
   private lastPaperAt = 0;
   private frames = 0;
-  private fps = 0;
+  fps = 0;
+  paperMs = 0;
+  paperHz = 0;
+  private paperTicks = 0;
+  private paperWindowStart = 0;
   private fpsWindowStart = 0;
   private wakeLock: WakeLockSentinel | null = null;
 
@@ -150,8 +155,9 @@ export class InkeyApp {
   private startLoops(): void {
     this.stopLoops();
     this.fpsWindowStart = performance.now();
+    this.paperWindowStart = performance.now();
     this.frames = 0;
-    this.paperTimer = window.setInterval(() => this.paperTick(), 140);
+    this.paperTimer = window.setInterval(() => this.paperTick(), PAPER_INTERVAL_MS);
     const tick = (now: number) => {
       this.frameTick(now);
       this.rafId = requestAnimationFrame(tick);
@@ -168,11 +174,21 @@ export class InkeyApp {
 
   private paperTick(): void {
     if (!this.camera.running) return;
+    const started = performance.now();
     if (!this.sampler.capture(this.video)) return;
     const now = performance.now();
     const lock = this.paper.detect(this.sampler.gray, PROC_W, PROC_H, now);
     this.lastPaperAt = now;
     this.lock = lock;
+
+    const cost = performance.now() - started;
+    this.paperMs = this.paperMs === 0 ? cost : this.paperMs * 0.85 + cost * 0.15;
+    this.paperTicks += 1;
+    if (now - this.paperWindowStart > 1000) {
+      this.paperHz = Math.round((this.paperTicks * 1000) / (now - this.paperWindowStart));
+      this.paperTicks = 0;
+      this.paperWindowStart = now;
+    }
 
     if (!lock && this.phase === 'ready') {
       this.activeKeyId = null;
@@ -340,6 +356,19 @@ export class InkeyApp {
   }
 
   /** Types the key under a point in paper space. Used by screen taps and tests. */
+  /** Where a point in paper space currently sits on screen, in CSS pixels. */
+  screenOf(x: number, y: number): { x: number; y: number } | null {
+    if (!this.lock) return null;
+    const frame = projectPoint(this.lock.paperToFrame, { x, y });
+    if (!frame) return null;
+    const layout = this.stageLayout();
+    const rect = this.stage.getBoundingClientRect();
+    return {
+      x: frame.x * layout.videoWidth * layout.scale + layout.offsetX + rect.left,
+      y: frame.y * layout.videoHeight * layout.scale + layout.offsetY + rect.top,
+    };
+  }
+
   tapPaper(x: number, y: number): Key | null {
     const key = hitTest(x, y, this.keys);
     if (key) this.press(key);
@@ -475,6 +504,8 @@ export class InkeyApp {
         mode: this.mode,
         sensitivity: this.sensitivity,
         fps: this.fps,
+        paperMs: this.paperMs,
+        paperHz: this.paperHz,
         contact: this.contact,
         keys: this.keys.length,
         paper: this.lock ? (this.lock.manual ? 'set by taps' : 'tracked') : 'not found',

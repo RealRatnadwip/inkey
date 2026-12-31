@@ -279,7 +279,7 @@ export function groupKeys(
     })),
   );
 
-  return sorted.map((key, index) => ({
+  return sorted.map((key) => ({
     x: key.box.x / width,
     y: key.box.y / height,
     w: key.box.w / width,
