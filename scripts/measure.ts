@@ -1,7 +1,7 @@
 /* Scratch harness: runs the real vision path over the photo of Ratnadwip's sheet. */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { PaperTracker } from '../src/vision/paper';
-import { buildInkMask, findComponents, groupKeys, removeLongStrokes, removeRules } from '../src/vision/glyphs';
+import { buildInkMask, deskew, estimateSkew, findComponents, glyphCrop, groupKeys, removeLongStrokes, removeRules } from '../src/vision/glyphs';
 import { Recognizer, readKey } from '../src/vision/recognize';
 import { warpPaper } from '../src/vision/warp';
 import { invertMat3, solveHomography, type Pt } from '../src/core/homography';
@@ -63,24 +63,33 @@ const paper: Pt[] = [
 ];
 
 const truth = 'ABCDEFGHIJKLMNOPQRSTU'.split('');
-let best: { score: number; labels: string[]; keys: number; glyphs: number[] } | null = null;
+let best: { score: number; labels: string[]; keys: number; glyphs: number[]; crops: number[] } | null = null;
 
 for (const corners of orders) {
   const frameToPaper = solveHomography(corners, paper);
   const paperToFrame = frameToPaper ? invertMat3(frameToPaper) : null;
   if (!paperToFrame) continue;
-  const warped = new Uint8Array(A4_W * A4_H);
-  warpPaper(gray, W, H, paperToFrame, A4_W, A4_H, warped);
+  const rawWarped = new Uint8Array(A4_W * A4_H);
+  warpPaper(gray, W, H, paperToFrame, A4_W, A4_H, rawWarped);
+  const probe = buildInkMask(rawWarped, A4_W, A4_H);
+  const skew = estimateSkew(probe, A4_W, A4_H);
+  const warped = deskew(rawWarped, A4_W, A4_H, skew);
+  console.log('skew', skew);
 
   writeFileSync(`/workspace/ml/warp_${portrait ? 'p' : 'l'}_${corners === orders[0] ? 0 : 1}.bin`, warped);
   const mask = buildInkMask(warped, A4_W, A4_H);
-  removeRules(mask, A4_W, A4_H);
+  removeLongStrokes(mask, A4_W, A4_H, Math.round(A4_H * 0.2));
   writeFileSync(`/workspace/ml/mask_${corners === orders[0] ? 0 : 1}.bin`, mask.map((v) => v * 255));
   const keys = groupKeys(mask, A4_W, A4_H, warped);
   const labels: string[] = [];
+  const crops: number[] = [];
   let score = 0;
   const glyphs: number[] = [];
   for (const key of keys) {
+    if (key.glyphs[0]) {
+      const c = glyphCrop(mask, A4_W, A4_H, key.glyphs[0]);
+      if (c) crops.push(...Array.from(c.pixels));
+    }
     const guess = readKey(recognizer, key, mask, A4_W, A4_H);
     labels.push(guess.label);
     glyphs.push(key.glyphs.length);
@@ -97,10 +106,11 @@ for (const corners of orders) {
     'boxes:',
     keys.map((k) => `${(k.x * A4_W).toFixed(0)},${(k.y * A4_H).toFixed(0)},${(k.w * A4_W).toFixed(0)}x${(k.h * A4_H).toFixed(0)}`).join(' '),
   );
-  if (!best || score > best.score) best = { score, labels, keys: keys.length, glyphs };
+  if (!best || score > best.score) best = { score, labels, keys: keys.length, glyphs, crops };
 }
 
 if (best) {
+  writeFileSync('/workspace/ml/crops.bin', Uint8Array.from(best.crops));
   const n = Math.min(best.labels.length, truth.length);
   let correct = 0;
   const wrong: string[] = [];

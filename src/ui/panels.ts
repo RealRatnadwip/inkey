@@ -202,6 +202,7 @@ export interface MenuProps {
   paper: string;
   hand: string;
   reader: string;
+  lastScan: { keys: number; read: number; flagged: number } | null;
   demo: boolean;
   onSensitivity: (value: number) => void;
   onMode: (mode: 'hand' | 'screen') => void;
@@ -263,6 +264,12 @@ export function renderMenu(props: MenuProps): DocumentFragment {
       h('dd', { text: props.paper }),
       h('dt', { text: 'Keys' }),
       h('dd', { text: `${props.keys}, ${props.flagged} flagged` }),
+      h('dt', { text: 'Last scan' }),
+      h('dd', {
+        text: props.lastScan
+          ? `${props.lastScan.read} of ${props.lastScan.keys} read`
+          : 'not scanned yet',
+      }),
       h('dt', { text: 'Reader' }),
       h('dd', { text: props.reader }),
       h('dt', { text: 'Hand model' }),

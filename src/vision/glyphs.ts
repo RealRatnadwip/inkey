@@ -35,55 +35,101 @@ export function buildInkMask(
   width: number,
   height: number,
 ): Uint8Array {
-  // Printed rules and pencil lines are grey; pen ink is much darker. Keep a
-  // loose mask, but only where it connects to something genuinely dark, so a
-  // ruled line never becomes a box edge or a stroke.
-  const weak = new Uint8Array(width * height);
-  const strong = new Uint8Array(width * height);
-  for (let i = 0; i < weak.length; i++) {
-    const v = warped[i];
-    weak[i] = v < 165 ? 1 : 0;
-    strong[i] = v < 132 ? 1 : 0;
-  }
+  // Pen ink is far darker than paper. One global threshold per sheet, capped so
+  // a faint rule never qualifies, keeps the marks and drops most of the rules.
+  const histogram = new Uint32Array(256);
+  for (let i = 0; i < warped.length; i++) histogram[warped[i]] += 1;
+  const threshold = Math.min(138, otsuFromHistogram(histogram, warped.length));
 
-  const components = findComponents(weak, width, height, 6);
   const mask = new Uint8Array(width * height);
-  const stack = new Int32Array(width * height);
-  const seen = new Uint8Array(width * height);
-
-  for (const c of components) {
-    let dark = 0;
-    for (let y = c.minY; y <= c.maxY; y++) {
-      for (let x = c.minX; x <= c.maxX; x++) {
-        if (strong[y * width + x]) dark += 1;
-      }
-    }
-    if (dark < 12) continue;
-    // copy this component across
-    let top = 0;
-    stack[top++] = c.minY * width + c.minX;
-    seen[stack[0]] = 1;
-    let guard = 0;
-    while (top > 0 && guard < 400000) {
-      guard += 1;
-      const idx = stack[--top];
-      mask[idx] = 1;
-      const x = idx % width;
-      const y = (idx / width) | 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx;
-          const ny = y + dy;
-          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-          const n = ny * width + nx;
-          if (!weak[n] || seen[n]) continue;
-          seen[n] = 1;
-          stack[top++] = n;
-        }
-      }
-    }
+  for (let i = 0; i < mask.length; i++) {
+    mask[i] = warped[i] <= threshold ? 1 : 0;
   }
   return mask;
+}
+
+function otsuFromHistogram(histogram: Uint32Array, total: number): number {
+  let sum = 0;
+  for (let i = 0; i < 256; i++) sum += i * histogram[i];
+  let sumB = 0;
+  let weightB = 0;
+  let best = 0;
+  let threshold = 128;
+  for (let t = 0; t < 256; t++) {
+    weightB += histogram[t];
+    if (weightB === 0) continue;
+    const weightF = total - weightB;
+    if (weightF === 0) break;
+    sumB += t * histogram[t];
+    const meanB = sumB / weightB;
+    const meanF = (sum - sumB) / weightF;
+    const between = weightB * weightF * (meanB - meanF) * (meanB - meanF);
+    if (between > best) {
+      best = between;
+      threshold = t;
+    }
+  }
+  return threshold;
+}
+
+/**
+ * Estimates how far the sheet's rules are off vertical and straightens the
+ * bitmap by that much. Ruled paper is the most reliable straight feature on a
+ * sheet, so it is the thing to measure.
+ */
+export function estimateSkew(mask: Uint8Array, width: number, height: number): number {
+  let bestAngle = 0;
+  let bestScore = -1;
+  for (let degrees = -6; degrees <= 6; degrees++) {
+    const slope = Math.tan((degrees * Math.PI) / 180);
+    const counts = new Uint32Array(width);
+    for (let y = 0; y < height; y += 2) {
+      const shift = Math.round((y - height / 2) * slope);
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        if (!mask[idx]) continue;
+        const nx = x + shift;
+        if (nx >= 0 && nx < width) counts[nx] += 1;
+      }
+    }
+    let score = 0;
+    for (let x = 0; x < width; x++) score += counts[x] * counts[x];
+    if (score > bestScore) {
+      bestScore = score;
+      bestAngle = degrees;
+    }
+  }
+  return bestAngle;
+}
+
+/** Rotates the bitmap by a small angle, in place semantics into a new buffer. */
+export function deskew(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+  degrees: number,
+): Uint8Array {
+  if (degrees === 0) return gray;
+  const radians = (degrees * Math.PI) / 180;
+  const cos = Math.cos(-radians);
+  const sin = Math.sin(-radians);
+  const out = new Uint8Array(gray.length);
+  const cx = width / 2;
+  const cy = height / 2;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const sx = Math.round(cx + dx * cos - dy * sin);
+      const sy = Math.round(cy + dx * sin + dy * cos);
+      if (sx < 0 || sy < 0 || sx >= width || sy >= height) {
+        out[y * width + x] = 255;
+        continue;
+      }
+      out[y * width + x] = gray[sy * width + sx];
+    }
+  }
+  return out;
 }
 
 /**
@@ -269,6 +315,29 @@ export function findComponents(
   return components;
 }
 
+function unusedDilate2(mask: Uint8Array, width: number, height: number, radius: number): Uint8Array {
+  let current = new Uint8Array(mask);
+  for (let pass = 0; pass < radius; pass++) {
+    const next = new Uint8Array(current);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        if (current[idx]) continue;
+        if (
+          (x > 0 && current[idx - 1]) ||
+          (x < width - 1 && current[idx + 1]) ||
+          (y > 0 && current[idx - width]) ||
+          (y < height - 1 && current[idx + width])
+        ) {
+          next[idx] = 1;
+        }
+      }
+    }
+    current = next;
+  }
+  return current;
+}
+
 function boxOf(c: Component): Box {
   return { x: c.minX, y: c.minY, w: c.maxX - c.minX + 1, h: c.maxY - c.minY + 1 };
 }
@@ -299,62 +368,84 @@ export function groupKeys(
   height: number,
   warped: Uint8Array,
 ): KeyBox[] {
-  const components = findComponents(mask, width, height, 14);
-  if (components.length === 0) return [];
-
-  const boxes = components.map(boxOf);
-  const diags = boxes.map((b) => Math.hypot(b.w, b.h)).sort((a, b) => a - b);
-  const median = diags[Math.floor(diags.length / 2)] ?? 0;
-
-  const contains = (outer: Box, inner: Box): boolean =>
-    inner.x > outer.x - 1 &&
-    inner.y > outer.y - 1 &&
-    inner.x + inner.w < outer.x + outer.w + 1 &&
-    inner.y + inner.h < outer.y + outer.h + 1;
-
-  const keys: { box: Box; glyphs: Box[] }[] = [];
-  const used = new Array(components.length).fill(false);
-
-  // strokes that surround other strokes are boxes
-  for (let i = 0; i < components.length; i++) {
-    const outer = boxes[i];
-    const inside: number[] = [];
-    for (let j = 0; j < components.length; j++) {
-      if (i === j) continue;
-      if (!contains(outer, boxes[j])) continue;
-      const inner = boxes[j];
-      const innerArea = inner.w * inner.h;
-      if (innerArea > outer.w * outer.h * 0.7) continue;
-      inside.push(j);
+  // Marks are the characters. Everything else is either a piece of a box
+  // outline or a leftover rule, and a mark claims the nearby pieces so the key
+  // it belongs to is the whole box rather than just the letter.
+  const all = findComponents(mask, width, height, 14);
+  const marks: { box: Box; area: number }[] = [];
+  const strokes: Box[] = [];
+  for (const c of all) {
+    const box = boxOf(c);
+    const thin = Math.min(box.w, box.h);
+    const aspect = box.w / box.h;
+    const density = c.area / (box.w * box.h);
+    if (thin <= 3 || aspect > 5 || aspect < 1 / 5 || density < 0.12) {
+      strokes.push(box);
+    } else {
+      marks.push({ box, area: c.area });
     }
-    if (inside.length === 0) continue;
-
-    const aspect = outer.w / outer.h;
-    if (aspect < 0.3 || aspect > 3.2) continue;
-    if (outer.w < width * 0.025 || outer.h < height * 0.015) continue;
-
-    const glyphs = inside
-      .map((index) => boxes[index])
-      .filter((inner) => inner.w * inner.h < outer.w * outer.h * 0.7)
-      .sort((a, b) => a.x - b.x);
-    if (glyphs.length === 0) continue;
-
-    keys.push({ box: { ...outer }, glyphs });
-    used[i] = true;
-    for (const index of inside) used[index] = true;
   }
 
-  // a character with no box around it is still a key
-  for (let i = 0; i < components.length; i++) {
-    if (used[i]) continue;
-    const box = boxes[i];
+  const diagonals = marks.map((m) => Math.hypot(m.box.w, m.box.h)).sort((a, b) => a - b);
+  const typical = diagonals[Math.floor(diagonals.length * 0.5)] ?? 0;
+  const keep = marks.filter((m) => {
+    const diagonal = Math.hypot(m.box.w, m.box.h);
+    return diagonal >= Math.max(12, typical * 0.5) && diagonal <= typical * 2.6;
+  });
+
+  const keys: { box: Box; glyphs: Box[] }[] = [];
+
+  // Boxes first: a box is a stroke much bigger than a character. Take its
+  // interior as the key and the ink inside the interior as the character, so
+  // the outline never reaches the classifier.
+  const markDiagonals = marks.map((m) => Math.hypot(m.box.w, m.box.h)).sort((a, b) => a - b);
+  const markTypical = markDiagonals[Math.floor(markDiagonals.length * 0.5)] ?? 0;
+  const claimed: Box[] = [];
+  for (const candidate of all) {
+    const box = boxOf(candidate);
+    const diagonal = Math.hypot(box.w, box.h);
+    if (diagonal < Math.max(markTypical * 2, 30)) continue;
+    if (box.w < width * 0.03 || box.h < height * 0.02) continue;
     const aspect = box.w / box.h;
-    if (aspect < 0.3 || aspect > 3.3) continue;
-    if (Math.hypot(box.w, box.h) < Math.max(12, median * 0.45)) continue;
-    if (Math.hypot(box.w, box.h) > median * 2.4) continue;
-    if (components[i].area / (box.w * box.h) < 0.1) continue;
-    keys.push({ box, glyphs: [{ ...box }] });
-    used[i] = true;
+    if (aspect < 0.35 || aspect > 3) continue;
+    const insetX = Math.max(2, Math.round(box.w * 0.16));
+    const insetY = Math.max(2, Math.round(box.h * 0.16));
+    const interior = {
+      x: box.x + insetX,
+      y: box.y + insetY,
+      w: box.w - insetX * 2,
+      h: box.h - insetY * 2,
+    };
+    if (interior.w < 8 || interior.h < 8) continue;
+    let ink = 0;
+    for (let y = interior.y; y < interior.y + interior.h; y++) {
+      for (let x = interior.x; x < interior.x + interior.w; x++) {
+        if (mask[y * width + x]) ink += 1;
+      }
+    }
+    if (ink < 12) continue;
+    keys.push({ box: { ...box }, glyphs: [{ ...interior }] });
+    claimed.push(box);
+  }
+
+  const overlapsClaimed = (box: Box): boolean =>
+    claimed.some((outer) => {
+      const cx = box.x + box.w / 2;
+      const cy = box.y + box.h / 2;
+      return cx > outer.x && cx < outer.x + outer.w && cy > outer.y && cy < outer.y + outer.h;
+    });
+
+  for (const mark of keep) {
+    if (overlapsClaimed(mark.box)) continue;
+    let box: Box = { ...mark.box };
+    const reach = Math.max(mark.box.w, mark.box.h) * 1.15;
+    for (const stroke of strokes) {
+      const gapX = Math.max(0, Math.max(mark.box.x - (stroke.x + stroke.w), stroke.x - (mark.box.x + mark.box.w)));
+      const gapY = Math.max(0, Math.max(mark.box.y - (stroke.y + stroke.h), stroke.y - (mark.box.y + mark.box.h)));
+      if (gapX > reach || gapY > reach) continue;
+      box = union(box, stroke);
+    }
+    keys.push({ box, glyphs: [{ ...mark.box }] });
   }
 
   const merged: { box: Box; glyphs: Box[] }[] = [];

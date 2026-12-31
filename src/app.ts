@@ -83,6 +83,7 @@ export class InkeyApp {
   demo = false;
   fixMode = false;
   recognizer: Recognizer | null = null;
+  lastScan: { keys: number; read: number; flagged: number } | null = null;
   private readerLoading: Promise<Recognizer | null> | null = null;
 
   private source: CanvasImageSource = this.video;
@@ -465,17 +466,35 @@ export class InkeyApp {
     this.tapGate.reset();
     this.dock.hidden = false;
 
-    const flagged = this.keys.filter((key) => key.flagged).length;
+    const read = this.keys.filter((key) => key.label.length > 0 && !key.flagged).length;
+    const flagged = this.keys.length - read;
+    this.lastScan = { keys: this.keys.length, read, flagged };
     this.updateFixButton();
-    this.setStatus(
-      flagged === 0
-        ? `${this.keys.length} keys read`
-        : `${this.keys.length} keys, ${flagged} to check`,
-    );
+
+    // If the reader is not getting anywhere, say so instead of filling the box
+    // with guesses.
+    if (read === 0) {
+      this.setStatus('Nothing read');
+      this.showHint(
+        `None of the ${this.keys.length} keys could be read. Tap Fix to label them, or scan again in better light.`,
+      );
+      this.fixMode = true;
+    } else if (read < this.keys.length * 0.4) {
+      this.setStatus(`${read} of ${this.keys.length} read`);
+      this.showHint(
+        `Only ${read} of ${this.keys.length} keys were read confidently. Tap Fix to check the rest.`,
+      );
+      this.fixMode = true;
+    } else {
+      this.hideHint();
+      this.setStatus(`${read} of ${this.keys.length} read`);
+    }
+
+    this.updateFixButton();
     this.toast(
       flagged === 0
-        ? `${this.keys.length} keys read`
-        : `${flagged} keys need a look, tap Fix`,
+        ? `${read} keys read`
+        : `${read} read, ${flagged} to check`,
     );
     this.render();
   }
@@ -740,6 +759,7 @@ export class InkeyApp {
         flagged: this.flaggedKeys().length,
         paper: this.lock ? (this.lock.manual ? 'set by taps' : 'tracked') : 'not found',
         hand: this.demo ? 'demo' : this.hand.ready ? this.hand.backend : this.hand.error ? 'failed' : 'loading',
+        lastScan: this.lastScan,
         reader: this.recognizer
           ? `${Math.round(this.recognizer.testAccuracy * 100)}% on EMNIST`
           : 'not loaded',
