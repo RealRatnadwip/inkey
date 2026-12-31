@@ -107,9 +107,9 @@ export function drawOverlay(canvas: HTMLCanvasElement, state: OverlayState): voi
 
     if (state.showKeys && state.keys.length > 0) {
       ctx.font =
-        '600 13px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
+        '600 11px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
 
       state.keys.forEach((key, index) => {
         const topLeft = paperToStage(layout, lock, key.x, key.y);
@@ -135,11 +135,12 @@ export function drawOverlay(canvas: HTMLCanvasElement, state: OverlayState): voi
 
         const label = state.labels[index] ?? key.label;
         if (label) {
+          // small tag in the corner, so it does not sit on the drawn character
           ctx.lineWidth = 3;
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-          ctx.strokeText(label, x + w / 2, y + h / 2);
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+          ctx.strokeText(label, x + 4, y + 3);
           ctx.fillStyle = '#16323f';
-          ctx.fillText(label, x + w / 2, y + h / 2);
+          ctx.fillText(label, x + 4, y + 3);
         }
       });
     }
