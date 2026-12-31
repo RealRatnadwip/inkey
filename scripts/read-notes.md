@@ -232,3 +232,39 @@ So the number on his photo is capped at 3 of 21 until he sends sheets. Everythin
 upstream of the classifier is now good: all 21 letters are found, the crops are
 cut from the right place, and the frame and the rules are out of them. What is
 left is that the classifier has never seen his hand.
+
+## Samples from his own taps, and the reader behind a flag
+
+The reader is now off by default (`src/settings.ts`, Menu, Reader). With it off a
+scan behaves like the manual build he uses today: every key comes back unlabelled
+and flagged, Fix walks him through them, the recogniser is never even loaded.
+
+With it on, every key he labels by hand through Fix or the Labels list saves one
+sample: the 28x28 crop the reader saw, with the character he gave it.
+
+- `src/learn/samples.ts` keeps them in IndexedDB (`inkey-samples`) on the device
+  that scanned the sheet, so a phone scan keeps its samples on the phone. Nothing
+  is uploaded.
+- One sample per character per sheet, keyed by a hash of the key positions, so
+  rescanning the same sheet does not pile up duplicates. The better reading wins;
+  a fresh one replaces a stale one after two weeks.
+- Single characters only; special keys are not samples.
+- All of it fails quietly. A full or blocked store drops the sample and keeps the
+  label.
+- Menu, Export samples writes one JSON file; `scripts/import_samples.py` turns it
+  into the same `crops.bin` and `index.json` that `samples.ts` writes, so
+  `finetune.py` does not care which produced the data. Verified end to end with a
+  fake export: 3 samples, imported, read by finetune.
+
+`README.md` says all of this where he will see it.
+
+## Test changes, and one behaviour change to know about
+
+Four tests in `tests/vision.test.ts` were already failing on this branch before
+today: they drew one-pixel scratches as stand-ins for handwritten letters, which
+the glyph-first detector correctly ignores. They now draw a mark the size and
+weight of a real character, and all 31 tests pass.
+
+The behaviour change: a box drawn and left empty is no longer a key. The old
+geometry-first detector made a key out of it; the glyph-first detector does not.
+That test now asserts zero keys, with the reason in a comment.

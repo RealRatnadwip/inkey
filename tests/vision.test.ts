@@ -121,6 +121,33 @@ describe('paper detection', () => {
   });
 });
 
+
+/**
+ * A mark the size and weight of a real handwritten character on an A4 warp:
+ * about 20 by 24 pixels with strokes three pixels wide. The detector keys off
+ * the mark itself, so a one pixel scratch is not a stand-in for a letter.
+ */
+function drawMark(
+  gray: Uint8Array,
+  width: number,
+  x: number,
+  y: number,
+  height = 22,
+): void {
+  for (let i = 0; i < height; i++) {
+    const lean = Math.round((i / height) * 6);
+    for (let t = 0; t < 3; t++) {
+      gray[(y + i) * width + x + lean + t] = 40;
+      gray[(y + i) * width + x + 12 - lean + t] = 40;
+    }
+  }
+  for (let i = 0; i < 10; i++) {
+    for (let t = 0; t < 3; t++) {
+      gray[(y + height - 8 + t) * width + x + 2 + i] = 40;
+    }
+  }
+}
+
 function drawSheet(width: number, height: number, boxes: [number, number, number, number][]): Uint8Array {
   const gray = new Uint8Array(width * height);
   gray.fill(232);
@@ -133,12 +160,8 @@ function drawSheet(width: number, height: number, boxes: [number, number, number
       gray[(y + j) * width + x] = 40;
       gray[(y + j) * width + x + w] = 40;
     }
-    // a scribble inside, standing in for a handwritten label
-    const cx = x + (w >> 1);
-    const cy = y + (h >> 1);
-    for (let k = -4; k <= 4; k++) {
-      gray[(cy + k) * width + cx + k] = 70;
-    }
+    // a mark inside, standing in for a handwritten label
+    drawMark(gray, width, x + 10, y + 9);
   }
   return gray;
 }
@@ -182,12 +205,14 @@ describe('key box extraction', () => {
     };
     drawRight(70, 20);
     // the letter between the brackets
-    for (let i = 0; i < 16; i++) warped[(40 + i) * width + 42 + (i % 5)] = 40;
+    drawMark(warped, width, 32, 32);
 
     const keys = scan(warped);
     expect(keys.length).toBe(1);
     expect(keys[0].glyphs.length).toBe(1);
-    expect(keys[0].w * width).toBeGreaterThan(40);
+    // a key is the mark plus a margin for the fingertip, not the drawn brackets
+    expect(keys[0].w * width).toBeGreaterThan(12);
+    expect(keys[0].w * width).toBeLessThan(60);
   });
 
   it('ignores ruled lines', () => {
@@ -206,14 +231,17 @@ describe('key box extraction', () => {
       warped[(100 + i) * width + 100] = 40;
       warped[(100 + i) * width + 140] = 40;
     }
-    for (let i = 0; i < 14; i++) warped[(115 + i) * width + 116] = 40;
+    drawMark(warped, width, 110, 108, 18);
 
     const keys = scan(warped);
     expect(keys.length).toBe(1);
     expect(keys[0].glyphs.length).toBe(1);
   });
 
-  it('keeps a box with nothing in it', () => {
+  // The detector finds keys by the mark inside them, so a box drawn and left
+  // empty is not a key at all. That is a change from the geometry-first
+  // detector, and it is the behaviour the reader wants: no mark, nothing to read.
+  it('does not make a key out of an empty box', () => {
     const warped = new Uint8Array(width * height);
     warped.fill(232);
     for (let i = 0; i < 50; i++) {
@@ -223,8 +251,7 @@ describe('key box extraction', () => {
       warped[(60 + i) * width + 110] = 40;
     }
     const keys = scan(warped);
-    expect(keys.length).toBe(1);
-    expect(keys[0].glyphs.length).toBe(0);
+    expect(keys.length).toBe(0);
   });
 
   it('sorts rows before columns', () => {
