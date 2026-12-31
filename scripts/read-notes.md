@@ -211,3 +211,24 @@ the classifier on his hand. That is what the fine-tuning path is for.
 
 The lesson for the real fine-tune: it has to be his hand, and the held-out sheet
 has to be one he drew, not synthetic data.
+
+## Reading a key several times over: no help
+
+`ENSEMBLE=1` reads each key through six crop variants (three thresholds, with and
+without the frame interior, with and without stroke smoothing) and adds up what
+the model says. 1 of 21, worse than a single read. The model is wrong the same
+way at every threshold, so there is nothing to average.
+
+## Leave-one-out on one sheet cannot work, and that is the answer to "how do we know fine-tuning will help"
+
+`scripts/loo.py` fits the network on 20 of his 21 crops and predicts the 21st.
+It scores 0 of 21, and the reason is structural: each letter on the sheet is a
+different character, so the held-out character is never in the fit. One sheet can
+never validate a fine-tune. The honest protocol is to fit on the sheets he sends
+and hold one whole sheet out, which is what `finetune.py` now does once there are
+two or more.
+
+So the number on his photo is capped at 3 of 21 until he sends sheets. Everything
+upstream of the classifier is now good: all 21 letters are found, the crops are
+cut from the right place, and the frame and the rules are out of them. What is
+left is that the classifier has never seen his hand.

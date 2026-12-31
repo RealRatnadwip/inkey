@@ -75,6 +75,21 @@ const tuning: CropTuning = {
 };
 console.log('tuning', JSON.stringify(tuning));
 
+// ENSEMBLE reads every key several times, over the crop settings that are close
+// calls, and adds up what the model says. A weak model is often wrong once and
+// right across a small spread of thresholds.
+const VARIANTS: CropTuning[] =
+  process.env.ENSEMBLE === '1'
+    ? [
+        { ...tuning },
+        { ...tuning, darkOffset: tuning.darkOffset - 8 },
+        { ...tuning, darkOffset: tuning.darkOffset + 8 },
+        { ...tuning, frameInterior: false },
+        { ...tuning, smoothing: 1 },
+        { ...tuning, smoothing: 0 },
+      ]
+    : [tuning];
+
 const recognizer = await Recognizer.load('http://127.0.0.1:4173/models');
 const paper: Pt[] = [
   { x: 0, y: 0 },
@@ -137,7 +152,27 @@ for (const corners of [orders[ORDER] ?? orders[0]]) {
       }
     }
     const guess = readKey(recognizer, key, warped, A4_W, A4_H, paperLevel, tuning);
-    labels.push(guess.label);
+    if (VARIANTS.length > 1 && key.glyphs.length === 1) {
+      const totals = new Map<string, number>();
+      for (const variant of VARIANTS) {
+        const crop = glyphCropFromGray(warped, A4_W, A4_H, key.glyphs[0], paperLevel, variant);
+        if (!crop) continue;
+        for (const candidate of recognizer.classify(crop).candidates) {
+          totals.set(candidate.label, (totals.get(candidate.label) ?? 0) + candidate.p);
+        }
+      }
+      let bestLabel = guess.label;
+      let bestTotal = -1;
+      for (const [label, total] of totals) {
+        if (total > bestTotal) {
+          bestTotal = total;
+          bestLabel = label;
+        }
+      }
+      labels.push(bestLabel);
+    } else {
+      labels.push(guess.label);
+    }
     centers.push([(key.x + key.w / 2) * A4_W, (key.y + key.h / 2) * A4_H]);
     glyphs.push(key.glyphs.length);
     score += guess.confidence;
