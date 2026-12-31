@@ -188,6 +188,8 @@ export interface MenuProps {
   mode: 'hand' | 'screen';
   sensitivity: number;
   fps: number;
+  paperMs: number;
+  paperHz: number;
   contact: number;
   keys: number;
   paper: string;
@@ -255,7 +257,7 @@ export function renderMenu(props: MenuProps): DocumentFragment {
       h('dt', { text: 'Contact' }),
       h('dd', { text: props.contact.toFixed(2) }),
       h('dt', { text: 'Loop' }),
-      h('dd', { text: `${props.fps} fps` }),
+      h('dd', { text: `${props.fps} fps, sheet ${props.paperHz} Hz at ${props.paperMs.toFixed(1)} ms` }),
     ]),
   );
 

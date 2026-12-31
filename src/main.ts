@@ -13,7 +13,9 @@ declare global {
       scan: () => Promise<void>;
       start: () => Promise<void>;
       setMode: (mode: 'hand' | 'screen') => void;
+      screenOf: (x: number, y: number) => { x: number; y: number } | null;
       save: () => void;
+      screenOf: (x: number, y: number) => { x: number; y: number } | null;
     };
   }
 }
@@ -36,6 +38,9 @@ window.__inkey = {
     })),
     text: document.querySelector<HTMLTextAreaElement>('#text')?.value ?? '',
     contact: app.contact,
+    fps: app.fps,
+    paperMs: app.paperMs,
+    paperHz: app.paperHz,
     status: document.getElementById('status')?.textContent ?? '',
   }),
   tapPaper: (x, y) => {
@@ -50,8 +55,10 @@ window.__inkey = {
   },
   scan: () => app.scanSheet(),
   start: () => app.startCamera(),
+  screenOf: (x, y) => app.screenOf(x, y),
   setMode: (mode) => {
     app.mode = mode;
   },
   save: () => app.saveAndUse(),
+  screenOf: (x: number, y: number) => app.screenOf(x, y),
 };
