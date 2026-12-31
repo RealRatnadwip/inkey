@@ -8,6 +8,7 @@
   --dim: #97a3b0;
   --faint: #6c7885;
   --accent: #4c82a3;
+  --warn: #d49b42;
   --accent-soft: rgba(76, 130, 163, 0.18);
   --radius: 6px;
   --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial,
@@ -136,6 +137,40 @@ body {
 
 .icon-btn:hover {
   border-color: var(--line-strong);
+}
+
+/* fix button */
+
+.fix-btn {
+  border-color: var(--warn);
+  color: #e8c68d;
+}
+
+.fix-btn.is-on {
+  background: rgba(212, 155, 66, 0.18);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.chip {
+  min-width: 46px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--accent);
 }
 
 /* editor dock */

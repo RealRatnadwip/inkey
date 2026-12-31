@@ -29,23 +29,58 @@ export interface InkSheet {
   mask: Uint8Array;
 }
 
-const INK_BIAS = 16;
-
 /** Local mean threshold, so a shadow across one corner does not swallow the ink. */
 export function buildInkMask(
   warped: Uint8Array,
   width: number,
   height: number,
 ): Uint8Array {
-  const integral = buildIntegral(warped, width, height);
-  const radius = Math.max(6, Math.round(width * 0.028));
+  // Printed rules and pencil lines are grey; pen ink is much darker. Keep a
+  // loose mask, but only where it connects to something genuinely dark, so a
+  // ruled line never becomes a box edge or a stroke.
+  const weak = new Uint8Array(width * height);
+  const strong = new Uint8Array(width * height);
+  for (let i = 0; i < weak.length; i++) {
+    const v = warped[i];
+    weak[i] = v < 165 ? 1 : 0;
+    strong[i] = v < 132 ? 1 : 0;
+  }
+
+  const components = findComponents(weak, width, height, 6);
   const mask = new Uint8Array(width * height);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const idx = y * width + x;
-      const mean = windowMean(integral, width, height, x, y, radius);
-      const v = warped[idx];
-      mask[idx] = v < mean - INK_BIAS || v < 70 ? 1 : 0;
+  const stack = new Int32Array(width * height);
+  const seen = new Uint8Array(width * height);
+
+  for (const c of components) {
+    let dark = 0;
+    for (let y = c.minY; y <= c.maxY; y++) {
+      for (let x = c.minX; x <= c.maxX; x++) {
+        if (strong[y * width + x]) dark += 1;
+      }
+    }
+    if (dark < 12) continue;
+    // copy this component across
+    let top = 0;
+    stack[top++] = c.minY * width + c.minX;
+    seen[stack[0]] = 1;
+    let guard = 0;
+    while (top > 0 && guard < 400000) {
+      guard += 1;
+      const idx = stack[--top];
+      mask[idx] = 1;
+      const x = idx % width;
+      const y = (idx / width) | 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          const n = ny * width + nx;
+          if (!weak[n] || seen[n]) continue;
+          seen[n] = 1;
+          stack[top++] = n;
+        }
+      }
     }
   }
   return mask;
@@ -57,17 +92,56 @@ export function buildInkMask(
  * run length filter separates them without touching the boxes.
  */
 export function removeRules(mask: Uint8Array, width: number, height: number): void {
-  const minHorizontal = Math.round(width * 0.22);
-  const minVertical = Math.round(height * 0.25);
+  // A ruled line leaves its column (or row) mostly ink, even when a box breaks
+  // it into pieces. A box side does not: one side of a key covers a few percent
+  // of its column. So the busy columns are the rules, and only the long runs
+  // inside them are erased.
+  const columnInk = new Uint32Array(width);
+  const rowInk = new Uint32Array(height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!mask[y * width + x]) continue;
+      columnInk[x] += 1;
+      rowInk[y] += 1;
+    }
+  }
+
+  const columnRule = new Uint8Array(width);
+  const rowRule = new Uint8Array(height);
+  for (let x = 0; x < width; x++) {
+    if (columnInk[x] > height * 0.22) columnRule[x] = 1;
+  }
+  for (let y = 0; y < height; y++) {
+    if (rowInk[y] > width * 0.22) rowRule[y] = 1;
+  }
+
   const kill = new Uint8Array(mask.length);
+  const minVerticalRun = Math.max(14, Math.round(height * 0.03));
+  const minHorizontalRun = Math.max(14, Math.round(width * 0.03));
+
+  for (let x = 0; x < width; x++) {
+    if (!columnRule[x]) continue;
+    let runStart = -1;
+    for (let y = 0; y <= height; y++) {
+      const on = y < height && mask[y * width + x] === 1;
+      if (on && runStart < 0) runStart = y;
+      if (!on && runStart >= 0) {
+        if (y - runStart >= minVerticalRun) {
+          for (let k = runStart; k < y; k++) kill[k * width + x] = 1;
+        }
+        runStart = -1;
+      }
+    }
+  }
 
   for (let y = 0; y < height; y++) {
+    if (!rowRule[y]) continue;
     let runStart = -1;
     for (let x = 0; x <= width; x++) {
       const on = x < width && mask[y * width + x] === 1;
       if (on && runStart < 0) runStart = x;
       if (!on && runStart >= 0) {
-        if (x - runStart >= minHorizontal) {
+        if (x - runStart >= minHorizontalRun) {
           for (let k = runStart; k < x; k++) kill[y * width + k] = 1;
         }
         runStart = -1;
@@ -75,19 +149,69 @@ export function removeRules(mask: Uint8Array, width: number, height: number): vo
     }
   }
 
-  for (let x = 0; x < width; x++) {
-    let runStart = -1;
-    for (let y = 0; y <= height; y++) {
-      const on = y < height && mask[y * width + x] === 1;
-      if (on && runStart < 0) runStart = y;
-      if (!on && runStart >= 0) {
-        if (y - runStart >= minVertical) {
-          for (let k = runStart; k < y; k++) kill[k * width + x] = 1;
+  for (let i = 0; i < mask.length; i++) {
+    if (kill[i]) mask[i] = 0;
+  }
+}
+
+/**
+ * Erases straight strokes longer than a character stroke. A key outline side and
+ * a ruled line are both long and straight, while the strokes inside a drawn
+ * character are short. This is what lets the boxes be open, partial, or drawn as
+ * two brackets: they are simply ignored, and the marks inside are what count.
+ */
+export function removeLongStrokes(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  minLength: number,
+): void {
+  const kill = new Uint8Array(mask.length);
+
+  const sweep = (dx: number, dy: number) => {
+    const stepX = Math.abs(dx);
+    const stepY = Math.abs(dy);
+    const visited = new Uint8Array(mask.length);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const startIdx = y * width + x;
+        if (!mask[startIdx] || visited[startIdx]) continue;
+        // only start a run at the back end of a line
+        const prevX = x - dx;
+        const prevY = y - dy;
+        if (prevX >= 0 && prevX < width && prevY >= 0 && prevY < height) {
+          if (mask[prevY * width + prevX]) continue;
         }
-        runStart = -1;
+        let runLength = 0;
+        let cx = x;
+        let cy = y;
+        while (cx >= 0 && cx < width && cy >= 0 && cy < height) {
+          const idx = cy * width + cx;
+          if (!mask[idx]) break;
+          visited[idx] = 1;
+          runLength += 1;
+          cx += dx;
+          cy += dy;
+        }
+        if (runLength >= minLength && runLength > 0) {
+          cx = x;
+          cy = y;
+          for (let k = 0; k < runLength; k++) {
+            kill[cy * width + cx] = 1;
+            cx += dx;
+            cy += dy;
+          }
+        }
+        void stepX;
+        void stepY;
       }
     }
-  }
+  };
+
+  sweep(1, 0);
+  sweep(0, 1);
+  sweep(1, 1);
+  sweep(1, -1);
 
   for (let i = 0; i < mask.length; i++) {
     if (kill[i]) mask[i] = 0;
@@ -145,33 +269,8 @@ export function findComponents(
   return components;
 }
 
-const isStructure = (c: Component, glyphSpan: number): boolean => {
-  const w = c.maxX - c.minX + 1;
-  const h = c.maxY - c.minY + 1;
-  const diagonal = Math.hypot(w, h);
-  const density = c.area / (w * h);
-  const aspect = w / h;
-  return (
-    diagonal > glyphSpan * 1.45 &&
-    density < 0.34 &&
-    aspect > 0.12 &&
-    aspect < 8
-  );
-};
-
-function edgeDistance(a: Box, b: Box): number {
-  const dx = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
-  const dy = Math.max(0, Math.max(a.y - (b.y + b.h), b.y - (a.y + a.h)));
-  return Math.hypot(dx, dy);
-}
-
-function toBox(c: Component): Box {
-  return {
-    x: c.minX,
-    y: c.minY,
-    w: c.maxX - c.minX + 1,
-    h: c.maxY - c.minY + 1,
-  };
+function boxOf(c: Component): Box {
+  return { x: c.minX, y: c.minY, w: c.maxX - c.minX + 1, h: c.maxY - c.minY + 1 };
 }
 
 function union(a: Box, b: Box): Box {
@@ -185,23 +284,14 @@ function union(a: Box, b: Box): Box {
   };
 }
 
-function overlapRatio(a: Box, b: Box): number {
-  const ix = Math.max(a.x, b.x);
-  const iy = Math.max(a.y, b.y);
-  const ax = Math.min(a.x + a.w, b.x + b.w);
-  const ay = Math.min(a.y + a.h, b.y + b.h);
-  if (ax <= ix || ay <= iy) return 0;
-  const inter = (ax - ix) * (ay - iy);
-  return inter / Math.min(a.w * a.h, b.w * b.h);
-}
-
 /**
- * Finds the keys and the glyphs inside them.
+ * Finds the keys and the glyph inside each one.
  *
- * Keys are not assumed to be closed. A closed box is one structure stroke that
- * surrounds its glyph, and a pair of brackets is two strokes flanking it, so
- * both are handled by the same rule: a glyph claims the structure strokes near
- * it, and the key is the union of that glyph and those strokes.
+ * A closed box is one stroke that surrounds its glyph, so a key is any stroke
+ * that has another stroke sitting inside it. A box drawn as two brackets, or a
+ * box left open, has no surrounding stroke, so a character standing on its own
+ * becomes a key by itself. Both routes end up with the same thing: the mark you
+ * drew, plus a small margin to aim at.
  */
 export function groupKeys(
   mask: Uint8Array,
@@ -209,43 +299,67 @@ export function groupKeys(
   height: number,
   warped: Uint8Array,
 ): KeyBox[] {
-  const components = findComponents(mask, width, height);
+  const components = findComponents(mask, width, height, 14);
   if (components.length === 0) return [];
 
-  const diagonals = components
-    .map((c) => Math.hypot(c.maxX - c.minX + 1, c.maxY - c.minY + 1))
-    .sort((a, b) => a - b);
-  const median = diagonals[Math.floor(diagonals.length / 2)];
-  const glyphSpan = Math.max(8, Math.min(median, Math.min(width, height) * 0.12));
+  const boxes = components.map(boxOf);
+  const diags = boxes.map((b) => Math.hypot(b.w, b.h)).sort((a, b) => a - b);
+  const median = diags[Math.floor(diags.length / 2)] ?? 0;
 
-  const structures: Box[] = [];
-  const glyphs: Box[] = [];
-  for (const c of components) {
-    const box = toBox(c);
-    if (isStructure(c, glyphSpan)) structures.push(box);
-    else glyphs.push(box);
-  }
+  const contains = (outer: Box, inner: Box): boolean =>
+    inner.x > outer.x - 1 &&
+    inner.y > outer.y - 1 &&
+    inner.x + inner.w < outer.x + outer.w + 1 &&
+    inner.y + inner.h < outer.y + outer.h + 1;
 
-  const keys: { box: Box; glyphs: Glyph[] }[] = [];
+  const keys: { box: Box; glyphs: Box[] }[] = [];
+  const used = new Array(components.length).fill(false);
 
-  for (const glyph of glyphs) {
-    const reach = Math.max(glyph.h * 0.9, glyphSpan * 0.7);
-    let box: Box = { ...glyph };
-    let claimed = 0;
-    for (const structure of structures) {
-      if (edgeDistance(glyph, structure) > reach) continue;
-      // do not let one glyph pull in a structure that is far wider than the key
-      if (structure.w > glyph.w * 4.5 || structure.h > glyph.h * 4.5) continue;
-      box = union(box, structure);
-      claimed += 1;
+  // strokes that surround other strokes are boxes
+  for (let i = 0; i < components.length; i++) {
+    const outer = boxes[i];
+    const inside: number[] = [];
+    for (let j = 0; j < components.length; j++) {
+      if (i === j) continue;
+      if (!contains(outer, boxes[j])) continue;
+      const inner = boxes[j];
+      const innerArea = inner.w * inner.h;
+      if (innerArea > outer.w * outer.h * 0.7) continue;
+      inside.push(j);
     }
-    keys.push({ box, glyphs: [{ ...glyph, merged: claimed === 0 }] });
+    if (inside.length === 0) continue;
+
+    const aspect = outer.w / outer.h;
+    if (aspect < 0.3 || aspect > 3.2) continue;
+    if (outer.w < width * 0.025 || outer.h < height * 0.015) continue;
+
+    const glyphs = inside
+      .map((index) => boxes[index])
+      .filter((inner) => inner.w * inner.h < outer.w * outer.h * 0.7)
+      .sort((a, b) => a.x - b.x);
+    if (glyphs.length === 0) continue;
+
+    keys.push({ box: { ...outer }, glyphs });
+    used[i] = true;
+    for (const index of inside) used[index] = true;
   }
 
-  // merge glyphs that belong to the same key, for example the dot of an i
-  const merged: { box: Box; glyphs: Glyph[] }[] = [];
+  // a character with no box around it is still a key
+  for (let i = 0; i < components.length; i++) {
+    if (used[i]) continue;
+    const box = boxes[i];
+    const aspect = box.w / box.h;
+    if (aspect < 0.3 || aspect > 3.3) continue;
+    if (Math.hypot(box.w, box.h) < Math.max(12, median * 0.45)) continue;
+    if (Math.hypot(box.w, box.h) > median * 2.4) continue;
+    if (components[i].area / (box.w * box.h) < 0.1) continue;
+    keys.push({ box, glyphs: [{ ...box }] });
+    used[i] = true;
+  }
+
+  const merged: { box: Box; glyphs: Box[] }[] = [];
   for (const key of keys) {
-    const host = merged.find((candidate) => overlapRatio(candidate.box, key.box) > 0.45);
+    const host = merged.find((candidate) => overlapRatio(candidate.box, key.box) > 0.5);
     if (host) {
       host.box = union(host.box, key.box);
       host.glyphs.push(...key.glyphs);
@@ -254,47 +368,44 @@ export function groupKeys(
     }
   }
 
-  // a box with nothing drawn in it is still a key
-  for (const structure of structures) {
-    const taken = merged.some((key) => overlapRatio(key.box, structure) > 0.45);
-    if (taken) continue;
-    const aspect = structure.w / structure.h;
-    if (structure.w < glyphSpan * 0.9 || structure.h < glyphSpan * 0.9) continue;
-    if (aspect < 0.35 || aspect > 3) continue;
-    merged.push({ box: structure, glyphs: [] });
-  }
+  const padded = merged.map((key) => {
+    const pad = Math.max(2, Math.round(Math.min(key.box.w, key.box.h) * 0.1));
+    return {
+      box: {
+        x: Math.max(0, key.box.x - pad),
+        y: Math.max(0, key.box.y - pad),
+        w: key.box.w + pad * 2,
+        h: key.box.h + pad * 2,
+      },
+      glyphs: key.glyphs.sort((a, b) => a.x - b.x),
+    };
+  });
 
-  const sized = merged.filter(
-    (key) =>
-      key.box.w >= width * 0.02 &&
-      key.box.h >= height * 0.012 &&
-      key.box.w <= width * 0.9 &&
-      key.box.h <= height * 0.9,
-  );
+  const ordered = sortReadingOrder(padded);
 
-  const sorted = sortReadingOrder(
-    sized.map((key) => ({
-      ...key,
-      brightness: meanLuma(warped, width, key.box),
-    })),
-  );
-
-  return sorted.map((key, index) => ({
+  return ordered.map((key) => ({
     x: key.box.x / width,
     y: key.box.y / height,
     w: key.box.w / width,
     h: key.box.h / height,
-    brightness: key.brightness,
-    glyphs: key.glyphs
-      .map((glyph) => ({
-        x: glyph.x / width,
-        y: glyph.y / height,
-        w: glyph.w / width,
-        h: glyph.h / height,
-        merged: glyph.merged,
-      }))
-      .sort((a, b) => a.x - b.x),
+    brightness: meanLuma(warped, width, key.box),
+    glyphs: key.glyphs.map((glyph) => ({
+      x: glyph.x / width,
+      y: glyph.y / height,
+      w: glyph.w / width,
+      h: glyph.h / height,
+      merged: key.glyphs.length === 1,
+    })),
   }));
+}
+
+function overlapRatio(a: Box, b: Box): number {
+  const ix = Math.max(a.x, b.x);
+  const iy = Math.max(a.y, b.y);
+  const ax = Math.min(a.x + a.w, b.x + b.w);
+  const ay = Math.min(a.y + a.h, b.y + b.h);
+  if (ax <= ix || ay <= iy) return 0;
+  return ((ax - ix) * (ay - iy)) / Math.min(a.w * a.h, b.w * b.h);
 }
 
 export function sortReadingOrder<T extends { box: Box }>(keys: T[]): T[] {
@@ -433,39 +544,7 @@ function boxBlur(src: Uint8Array, width: number, height: number): Uint8Array {
   return out;
 }
 
-function buildIntegral(gray: Uint8Array, width: number, height: number): Uint32Array {
-  const integral = new Uint32Array((width + 1) * (height + 1));
-  for (let y = 0; y < height; y++) {
-    let rowSum = 0;
-    for (let x = 0; x < width; x++) {
-      rowSum += gray[y * width + x];
-      integral[(y + 1) * (width + 1) + (x + 1)] =
-        integral[y * (width + 1) + (x + 1)] + rowSum;
-    }
-  }
-  return integral;
-}
 
-function windowMean(
-  integral: Uint32Array,
-  width: number,
-  height: number,
-  x: number,
-  y: number,
-  radius: number,
-): number {
-  const x0 = Math.max(0, x - radius);
-  const y0 = Math.max(0, y - radius);
-  const x1 = Math.min(width, x + radius + 1);
-  const y1 = Math.min(height, y + radius + 1);
-  const stride = width + 1;
-  const sum =
-    integral[y1 * stride + x1] -
-    integral[y0 * stride + x1] -
-    integral[y1 * stride + x0] +
-    integral[y0 * stride + x0];
-  return sum / ((x1 - x0) * (y1 - y0));
-}
 
 function meanLuma(gray: Uint8Array, width: number, box: Box): number {
   let sum = 0;

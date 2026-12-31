@@ -35,6 +35,7 @@ export interface SetupProps {
   onStart: () => void;
   onScan: () => void;
   onCorners: () => void;
+  onDemo: () => void;
   onMode: (mode: 'hand' | 'screen') => void;
 }
 
@@ -75,7 +76,14 @@ export function renderSetup(props: SetupProps): DocumentFragment {
   });
 
   fragment.append(h('div', { class: 'btn-row' }, [startBtn, scanBtn]));
-  fragment.append(h('div', { class: 'btn-row' }, [cornerBtn]));
+  const demoBtn = h('button', {
+    class: 'btn btn-ghost',
+    type: 'button',
+    text: 'Try the demo sheet',
+    onclick: props.onDemo,
+  });
+
+  fragment.append(h('div', { class: 'btn-row' }, [cornerBtn, demoBtn]));
 
   fragment.append(
     row(
@@ -190,13 +198,18 @@ export interface MenuProps {
   fps: number;
   contact: number;
   keys: number;
+  flagged: number;
   paper: string;
   hand: string;
+  reader: string;
+  demo: boolean;
   onSensitivity: (value: number) => void;
   onMode: (mode: 'hand' | 'screen') => void;
   onSetup: () => void;
   onRescan: () => void;
   onCorners: () => void;
+  onDemo: () => void;
+  onLabels: () => void;
 }
 
 export function renderMenu(props: MenuProps): DocumentFragment {
@@ -249,7 +262,9 @@ export function renderMenu(props: MenuProps): DocumentFragment {
       h('dt', { text: 'Sheet' }),
       h('dd', { text: props.paper }),
       h('dt', { text: 'Keys' }),
-      h('dd', { text: String(props.keys) }),
+      h('dd', { text: `${props.keys}, ${props.flagged} flagged` }),
+      h('dt', { text: 'Reader' }),
+      h('dd', { text: props.reader }),
       h('dt', { text: 'Hand model' }),
       h('dd', { text: props.hand }),
       h('dt', { text: 'Contact' }),
@@ -278,10 +293,99 @@ export function renderMenu(props: MenuProps): DocumentFragment {
   fragment.append(
     h('div', { class: 'btn-row' }, [
       h('button', {
+        class: 'btn',
+        type: 'button',
+        text: 'Fix labels',
+        onclick: props.onLabels,
+      }),
+      h('button', {
+        class: 'btn btn-ghost',
+        type: 'button',
+        text: props.demo ? 'Demo sheet again' : 'Try the demo sheet',
+        onclick: props.onDemo,
+      }),
+    ]),
+  );
+  fragment.append(
+    h('div', { class: 'btn-row' }, [
+      h('button', {
         class: 'btn btn-ghost',
         type: 'button',
         text: 'Setup',
         onclick: props.onSetup,
+      }),
+    ]),
+  );
+
+  return fragment;
+}
+
+export interface FixerProps {
+  index: number;
+  key: Key;
+  onPick: (label: string) => void;
+  onDone: () => void;
+}
+
+/** One key, one tap. Candidates first, then the special keys, then free text. */
+export function renderFixer(props: FixerProps): DocumentFragment {
+  const fragment = document.createDocumentFragment();
+  const seen = new Set<string>();
+
+  fragment.append(
+    h('p', { class: 'lede' }, [
+      `The reader was not sure about this one${props.key.note ? ` (${props.key.note})` : ''}. Pick the character, or type it.`,
+    ]),
+  );
+
+  const chips = h('div', { class: 'chips' });
+  for (const candidate of props.key.candidates ?? []) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    chips.append(
+      h('button', {
+        class: 'chip',
+        type: 'button',
+        text: candidate,
+        onclick: () => props.onPick(candidate),
+      }),
+    );
+  }
+  for (const special of SPECIAL_CHOICES) {
+    chips.append(
+      h('button', {
+        class: 'chip',
+        type: 'button',
+        text: special.label,
+        onclick: () => props.onPick(special.label),
+      }),
+    );
+  }
+  fragment.append(chips);
+
+  const input = h('input', {
+    class: 'label-input',
+    type: 'text',
+    maxlength: '3',
+    autocapitalize: 'off',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    placeholder: 'type it',
+  }) as HTMLInputElement;
+  input.addEventListener('keydown', (event) => {
+    if ((event as KeyboardEvent).key === 'Enter' && input.value.trim().length > 0) {
+      props.onPick(input.value.trim());
+    }
+  });
+  fragment.append(h('div', { class: 'key-row' }, [input]));
+
+  fragment.append(
+    h('div', { class: 'btn-row sticky' }, [
+      h('button', {
+        class: 'btn btn-primary',
+        type: 'button',
+        text: 'Done',
+        onclick: props.onDone,
       }),
     ]),
   );

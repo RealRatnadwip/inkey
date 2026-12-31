@@ -13,6 +13,8 @@ declare global {
       scan: () => Promise<void>;
       start: () => Promise<void>;
       setMode: (mode: 'hand' | 'screen') => void;
+      demo: () => Promise<void>;
+      labels: () => string[];
       save: () => void;
     };
   }
@@ -50,6 +52,8 @@ window.__inkey = {
   },
   scan: () => app.scanSheet(),
   start: () => app.startCamera(),
+  demo: () => app.startDemo(),
+  labels: () => app.keys.map((key) => (key.kind === 'char' ? key.label : key.kind)),
   setMode: (mode) => {
     app.mode = mode;
   },

@@ -21,6 +21,14 @@ export interface Key {
   /** Optional explicit character for the shifted and symbol layers. */
   shifted?: string;
   symbolic?: string;
+  /** How sure the reader was, 0 to 1. */
+  confidence?: number;
+  /** Set when the reader wants a human to look at this key. */
+  flagged?: boolean;
+  /** Runner up characters, offered as one tap fixes. */
+  candidates?: string[];
+  /** Short reason, shown in the fixer. */
+  note?: string;
 }
 
 export interface Modifiers {

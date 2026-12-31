@@ -17,9 +17,13 @@ export class FrameSampler {
     this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
   }
 
-  capture(video: HTMLVideoElement): boolean {
-    if (!this.ctx || video.readyState < 2 || video.videoWidth === 0) return false;
-    this.ctx.drawImage(video, 0, 0, this.width, this.height);
+  capture(source: CanvasImageSource, sourceWidth = 0, sourceHeight = 0): boolean {
+    if (!this.ctx) return false;
+    if (source instanceof HTMLVideoElement && (source.readyState < 2 || source.videoWidth === 0)) {
+      return false;
+    }
+    if (sourceWidth === 0 || sourceHeight === 0) return false;
+    this.ctx.drawImage(source, 0, 0, this.width, this.height);
     const data = this.ctx.getImageData(0, 0, this.width, this.height).data;
     const gray = this.gray;
     for (let i = 0, j = 0; i < gray.length; i++, j += 4) {

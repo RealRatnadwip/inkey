@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PaperTracker } from '../src/vision/paper';
-import { extractDrawnKeys, sortReadingOrder } from '../src/vision/layout';
+import { buildInkMask, groupKeys, removeRules, sortReadingOrder } from '../src/vision/glyphs';
 import { warpPaper } from '../src/vision/warp';
 import { invertMat3, solveHomography, type Pt } from '../src/core/homography';
 import { polygonArea } from '../src/core/geometry';
@@ -147,79 +147,96 @@ describe('key box extraction', () => {
   const width = 384;
   const height = 543;
 
-  it('finds drawn boxes in reading order', () => {
+  function scan(warped: Uint8Array) {
+    const mask = buildInkMask(warped, width, height);
+    removeRules(mask, width, height);
+    return groupKeys(mask, width, height, warped);
+  }
+
+  it('finds closed boxes and the glyph inside each', () => {
     const boxes: [number, number, number, number][] = [
       [20, 20, 40, 40],
       [80, 22, 40, 40],
       [140, 18, 40, 40],
-      [22, 90, 40, 40],
-      [84, 88, 40, 40],
-      [142, 92, 40, 40],
     ];
     const warped = drawSheet(width, height, boxes);
-    const keys = extractDrawnKeys(warped, width, height);
-    expect(keys.length).toBe(boxes.length);
-
-    // reading order: top row left to right, then second row
-    expect(keys[0].x * width).toBeGreaterThan(18);
-    expect(keys[0].x * width).toBeLessThan(25);
-    expect(keys[1].x).toBeGreaterThan(keys[0].x);
-    expect(keys[2].x).toBeGreaterThan(keys[1].x);
-    expect(keys[3].y).toBeGreaterThan(keys[0].y);
-    expect(keys[3].x).toBeLessThan(keys[1].x);
+    const keys = scan(warped);
+    expect(keys.length).toBe(3);
+    for (const key of keys) expect(key.glyphs.length).toBe(1);
+    expect(keys[0].x).toBeLessThan(keys[1].x);
   });
 
-  it('rejects open strokes and stray marks', () => {
-    const warped = drawSheet(width, height, [[40, 40, 60, 60]]);
-    // an unclosed corner, not a box
-    for (let i = 0; i < 80; i++) warped[300 * width + 40 + i] = 40;
-    for (let j = 0; j < 80; j++) warped[(300 + j) * width + 40] = 40;
-    const keys = extractDrawnKeys(warped, width, height);
-    expect(keys.length).toBe(1);
-  });
-
-  it('handles a wonky quadrilateral outline', () => {
+  it('finds keys drawn as two separate brackets', () => {
     const warped = new Uint8Array(width * height);
-    warped.fill(230);
-    const quad: Pt[] = [
-      { x: 60, y: 60 },
-      { x: 150, y: 68 },
-      { x: 142, y: 150 },
-      { x: 52, y: 142 },
-    ];
-    const inside = (x: number, y: number): boolean => {
-      let pos = false;
-      let neg = false;
-      for (let i = 0; i < 4; i++) {
-        const a = quad[i];
-        const b = quad[(i + 1) % 4];
-        const cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
-        if (cross > 0) pos = true;
-        else if (cross < 0) neg = true;
-      }
-      return !(pos && neg);
+    warped.fill(232);
+    const draw = (x: number, y: number) => {
+      for (let i = 0; i < 6; i++) warped[y * width + x + i] = 40;
+      for (let i = 0; i < 40; i++) warped[(y + i) * width + x] = 40;
+      for (let i = 0; i < 6; i++) warped[(y + 40) * width + x + i] = 40;
     };
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const edge =
-          inside(x, y) &&
-          (!inside(x + 1, y) || !inside(x - 1, y) || !inside(x, y + 1) || !inside(x, y - 1));
-        if (edge) warped[y * width + x] = 35;
-      }
-    }
-    const keys = extractDrawnKeys(warped, width, height);
+    draw(20, 20);
+    const drawRight = (x: number, y: number) => {
+      for (let i = 0; i < 6; i++) warped[y * width + x + i] = 40;
+      for (let i = 0; i < 40; i++) warped[(y + i) * width + x + 6] = 40;
+      for (let i = 0; i < 6; i++) warped[(y + 40) * width + x + i] = 40;
+    };
+    drawRight(70, 20);
+    // the letter between the brackets
+    for (let i = 0; i < 16; i++) warped[(40 + i) * width + 42 + (i % 5)] = 40;
+
+    const keys = scan(warped);
     expect(keys.length).toBe(1);
-    expect(keys[0].w * width).toBeGreaterThan(70);
+    expect(keys[0].glyphs.length).toBe(1);
+    expect(keys[0].w * width).toBeGreaterThan(40);
+  });
+
+  it('ignores ruled lines', () => {
+    const warped = new Uint8Array(width * height);
+    warped.fill(232);
+    for (let y = 30; y < height; y += 40) {
+      for (let x = 0; x < width; x++) warped[y * width + x] = 120;
+    }
+    for (let x = 30; x < width; x += 60) {
+      for (let y = 0; y < height; y++) warped[y * width + x] = 150;
+    }
+    // one box drawn across the rules
+    for (let i = 0; i < 40; i++) {
+      warped[100 * width + 100 + i] = 40;
+      warped[140 * width + 100 + i] = 40;
+      warped[(100 + i) * width + 100] = 40;
+      warped[(100 + i) * width + 140] = 40;
+    }
+    for (let i = 0; i < 14; i++) warped[(115 + i) * width + 116] = 40;
+
+    const keys = scan(warped);
+    expect(keys.length).toBe(1);
+    expect(keys[0].glyphs.length).toBe(1);
+  });
+
+  it('keeps a box with nothing in it', () => {
+    const warped = new Uint8Array(width * height);
+    warped.fill(232);
+    for (let i = 0; i < 50; i++) {
+      warped[60 * width + 60 + i] = 40;
+      warped[110 * width + 60 + i] = 40;
+      warped[(60 + i) * width + 60] = 40;
+      warped[(60 + i) * width + 110] = 40;
+    }
+    const keys = scan(warped);
+    expect(keys.length).toBe(1);
+    expect(keys[0].glyphs.length).toBe(0);
   });
 
   it('sorts rows before columns', () => {
     const keys = [
-      { id: 'a', x: 0.5, y: 0.1, w: 0.1, h: 0.08, brightness: 200 },
-      { id: 'b', x: 0.1, y: 0.11, w: 0.1, h: 0.08, brightness: 200 },
-      { id: 'c', x: 0.1, y: 0.4, w: 0.1, h: 0.08, brightness: 200 },
+      { box: { x: 200, y: 20, w: 40, h: 40 } },
+      { box: { x: 20, y: 24, w: 40, h: 40 } },
+      { box: { x: 20, y: 200, w: 40, h: 40 } },
     ];
     const sorted = sortReadingOrder(keys);
-    expect(sorted.map((k) => k.id)).toEqual(['b', 'a', 'c']);
+    expect(sorted[0].box.x).toBe(20);
+    expect(sorted[1].box.x).toBe(200);
+    expect(sorted[2].box.y).toBe(200);
   });
 });
 

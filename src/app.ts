@@ -2,8 +2,8 @@ import { Camera, CameraError } from './camera';
 import { Editor } from './editor';
 import {
   Keyboard,
-  displayLabel,
   SPECIAL_LABELS,
+  displayLabel,
   hitTest,
   parseLabel,
   type Key,
@@ -12,7 +12,8 @@ import { TapGate, contactScore } from './input/contact';
 import { applyLayout, findMatchingLayout, saveLayout } from './store';
 import { FrameSampler } from './vision/frame';
 import { PaperTracker, type PaperLock } from './vision/paper';
-import { extractDrawnKeys } from './vision/layout';
+import { buildInkMask, groupKeys, removeRules, type KeyBox } from './vision/glyphs';
+import { Recognizer, readKey } from './vision/recognize';
 import { warpPaper } from './vision/warp';
 import { HandTracker } from './vision/hand';
 import {
@@ -23,7 +24,8 @@ import {
 } from './ui/overlay';
 import { projectPoint } from './core/homography';
 import { clamp } from './core/geometry';
-import { renderLabels, renderMenu, renderSetup } from './ui/panels';
+import { renderFixer, renderLabels, renderMenu, renderSetup } from './ui/panels';
+import type { Pt } from './core/homography';
 
 const PROC_W = 160;
 const PROC_H = 120;
@@ -32,7 +34,7 @@ const SCAN_H = 720;
 const A4_W = 384;
 const A4_H = 543;
 
-export type Phase = 'idle' | 'searching' | 'ready' | 'labelling';
+export type Phase = 'idle' | 'searching' | 'ready';
 export type InputMode = 'hand' | 'screen';
 
 function el<T extends HTMLElement>(id: string): T {
@@ -41,12 +43,19 @@ function el<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
+interface ScanResult {
+  keys: Key[];
+  score: number;
+  corners: [Pt, Pt, Pt, Pt];
+}
+
 export class InkeyApp {
   private readonly stage = el<HTMLDivElement>('stage');
   private readonly video = el<HTMLVideoElement>('video');
   private readonly overlay = el<HTMLCanvasElement>('overlay');
   private readonly hint = el<HTMLDivElement>('hint');
   private readonly status = el<HTMLSpanElement>('status');
+  private readonly btnFix = el<HTMLButtonElement>('btn-fix');
   private readonly dock = el<HTMLElement>('dock');
   private readonly textarea = el<HTMLTextAreaElement>('text');
   private readonly counts = el<HTMLSpanElement>('counts');
@@ -71,8 +80,17 @@ export class InkeyApp {
   lock: PaperLock | null = null;
   activeKeyId: string | null = null;
   contact = 0;
+  demo = false;
+  fixMode = false;
+  recognizer: Recognizer | null = null;
+  private readerLoading: Promise<Recognizer | null> | null = null;
 
-  private collectingCorners: { x: number; y: number }[] = [];
+  private source: CanvasImageSource = this.video;
+  private sourceWidth = 0;
+  private sourceHeight = 0;
+  private demoCanvas: HTMLCanvasElement | null = null;
+
+  private collectingCorners: Pt[] = [];
   private paperTimer: number | null = null;
   private rafId: number | null = null;
   private toastTimer: number | null = null;
@@ -81,6 +99,7 @@ export class InkeyApp {
   private fps = 0;
   private fpsWindowStart = 0;
   private wakeLock: WakeLockSentinel | null = null;
+  private lastFinger: { x: number; y: number } | null = null;
 
   constructor() {
     this.camera = new Camera(this.video);
@@ -98,11 +117,12 @@ export class InkeyApp {
     el<HTMLButtonElement>('btn-close-sheet').addEventListener('click', () => this.closeSheet());
     el<HTMLButtonElement>('btn-copy').addEventListener('click', () => void this.copy());
     el<HTMLButtonElement>('btn-clear').addEventListener('click', () => this.editor.clear());
+    this.btnFix.addEventListener('click', () => this.toggleFixMode());
 
     this.stage.addEventListener('pointerdown', (event) => this.onStagePointer(event));
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.stopLoops();
-      else if (this.camera.running) this.startLoops();
+      else if (this.camera.running || this.demo) this.startLoops();
     });
 
     this.openSetup();
@@ -114,7 +134,22 @@ export class InkeyApp {
     }
   }
 
-  // ---- camera and loops -------------------------------------------------
+  // ---- sources ----------------------------------------------------------
+
+  private sourceReady(): boolean {
+    if (this.demo) return this.demoCanvas !== null;
+    return this.camera.running && this.video.readyState >= 2;
+  }
+
+  private syncSourceSize(): void {
+    if (this.demo && this.demoCanvas) {
+      this.sourceWidth = this.demoCanvas.width;
+      this.sourceHeight = this.demoCanvas.height;
+      return;
+    }
+    this.sourceWidth = this.video.videoWidth;
+    this.sourceHeight = this.video.videoHeight;
+  }
 
   async startCamera(): Promise<void> {
     this.setStatus('Starting camera');
@@ -128,11 +163,13 @@ export class InkeyApp {
       return;
     }
 
+    this.exitDemo();
     this.dock.hidden = false;
     this.phase = 'searching';
     this.startLoops();
     this.closeSheet();
     this.requestWakeLock();
+    this.syncSourceSize();
     this.setStatus('Point at your sheet');
 
     if (this.mode === 'hand' && !this.hand.ready) {
@@ -146,6 +183,62 @@ export class InkeyApp {
         });
     }
   }
+
+  /** Loads the bundled photo of a real sheet and runs the normal pipeline on it. */
+  async startDemo(): Promise<void> {
+    const image = new Image();
+    image.src = '/demo-sheet.jpg';
+    try {
+      await image.decode();
+    } catch {
+      this.toast('Demo sheet did not load');
+      return;
+    }
+
+    this.camera.stop();
+    this.demo = true;
+    this.mode = 'screen';
+    this.phase = 'searching';
+    this.keys = [];
+    this.lock = null;
+    this.paper.reset();
+
+    const canvas = this.demoCanvas ?? document.createElement('canvas');
+    canvas.className = 'video';
+    const scale = Math.min(1, 1400 / Math.max(image.naturalWidth, image.naturalHeight));
+    canvas.width = Math.round(image.naturalWidth * scale);
+    canvas.height = Math.round(image.naturalHeight * scale);
+    const ctx = canvas.getContext('2d');
+    ctx?.drawImage(image, 0, 0, canvas.width, canvas.height);
+    if (!this.demoCanvas) {
+      this.demoCanvas = canvas;
+      this.stage.insertBefore(canvas, this.overlay);
+    }
+    this.video.hidden = true;
+    this.source = canvas;
+    this.syncSourceSize();
+
+    this.dock.hidden = false;
+    this.closeSheet();
+    this.startLoops();
+    this.setStatus('Demo sheet, not the camera');
+    this.showHint('Demo sheet. Tap a key on the screen to type.');
+    window.setTimeout(() => this.hideHint(), 2600);
+  }
+
+  private exitDemo(): void {
+    if (!this.demo) return;
+    this.demo = false;
+    this.source = this.video;
+    this.video.hidden = false;
+    if (this.demoCanvas) {
+      this.demoCanvas.remove();
+      this.demoCanvas = null;
+    }
+    this.mode = 'hand';
+  }
+
+  // ---- loops ------------------------------------------------------------
 
   private startLoops(): void {
     this.stopLoops();
@@ -167,19 +260,16 @@ export class InkeyApp {
   }
 
   private paperTick(): void {
-    if (!this.camera.running) return;
-    if (!this.sampler.capture(this.video)) return;
+    if (!this.sourceReady()) return;
+    this.syncSourceSize();
+    if (!this.sampler.capture(this.source, this.sourceWidth, this.sourceHeight)) return;
     const now = performance.now();
     const lock = this.paper.detect(this.sampler.gray, PROC_W, PROC_H, now);
     this.lastPaperAt = now;
     this.lock = lock;
 
-    if (!lock && this.phase === 'ready') {
-      this.activeKeyId = null;
-    }
-    if (lock && this.phase === 'searching') {
-      this.setStatus('Sheet found, scan it');
-    }
+    if (!lock && this.phase === 'ready') this.activeKeyId = null;
+    if (lock && this.phase === 'searching' && !this.demo) this.setStatus('Sheet found, scan it');
   }
 
   private frameTick(now: number): void {
@@ -194,7 +284,7 @@ export class InkeyApp {
     let score = 0;
     let keyId: string | null = null;
 
-    if (this.phase === 'ready' && this.lock) {
+    if (this.phase === 'ready' && this.lock && !this.demo) {
       if (this.mode === 'hand' && this.hand.ready) {
         const frame = this.hand.detect(this.video, now);
         if (frame.present && frame.tip) {
@@ -232,6 +322,7 @@ export class InkeyApp {
       this.tapGate.reset();
     }
 
+    this.lastFinger = finger;
     this.render(finger);
   }
 
@@ -242,60 +333,223 @@ export class InkeyApp {
     return clamp((key.brightness - luma) / 45, 0, 1);
   }
 
-  // ---- sheet scanning and labels ---------------------------------------
+  // ---- reading the sheet ------------------------------------------------
+
+  private async ensureRecognizer(): Promise<Recognizer | null> {
+    if (this.recognizer) return this.recognizer;
+    if (this.readerLoading) return this.readerLoading;
+    this.readerLoading = Recognizer.load()
+      .then((recognizer) => {
+        this.recognizer = recognizer;
+        return recognizer;
+      })
+      .catch(() => {
+        this.readerLoading = null;
+        this.toast('Reader did not load, label the keys by hand');
+        return null;
+      });
+    return this.readerLoading;
+  }
+
+  /**
+   * The sheet can be photographed from any side. The pair of corner orders that
+   * keeps the A4 aspect is fixed by the quad, and the remaining 180 degrees is
+   * settled by whichever way the reader is more sure of itself.
+   */
+  private cornerCandidates(corners: readonly Pt[]): [Pt, Pt, Pt, Pt][] {
+    const [tl, tr, br, bl] = corners;
+    const top = Math.hypot(tr.x - tl.x, tr.y - tl.y);
+    const side = Math.hypot(br.x - tr.x, br.y - tr.y);
+    const portrait = top < side;
+    if (portrait) {
+      return [
+        [tl, tr, br, bl],
+        [br, bl, tl, tr],
+      ];
+    }
+    return [
+      [bl, tl, tr, br],
+      [tr, br, bl, tl],
+    ];
+  }
+
+  private warpFor(corners: [Pt, Pt, Pt, Pt]): Uint8Array {
+    const paper = [
+      { x: 0, y: 0 },
+      { x: 1, y: 0 },
+      { x: 1, y: 1 },
+      { x: 0, y: 1 },
+    ];
+    const frameToPaper = solvePaper(corners, paper);
+    const paperToFrame = frameToPaper ? invertMatrix(frameToPaper) : null;
+    const warped = new Uint8Array(A4_W * A4_H);
+    if (!paperToFrame) return warped;
+    warpPaper(
+      this.scanSampler.gray,
+      SCAN_W,
+      SCAN_H,
+      paperToFrame,
+      A4_W,
+      A4_H,
+      warped,
+    );
+    return warped;
+  }
+
+  private analyse(corners: [Pt, Pt, Pt, Pt]): ScanResult {
+    const warped = this.warpFor(corners);
+    const mask = buildInkMask(warped, A4_W, A4_H);
+    removeRules(mask, A4_W, A4_H);
+    const boxes: KeyBox[] = groupKeys(mask, A4_W, A4_H, warped);
+
+    const keys: Key[] = boxes.map((box) => {
+      const guess = readKey(this.recognizer, box, mask, A4_W, A4_H);
+      return {
+        id: '',
+        x: box.x,
+        y: box.y,
+        w: box.w,
+        h: box.h,
+        brightness: box.brightness,
+        label: guess.label,
+        kind: guess.kind,
+        confidence: guess.confidence,
+        flagged: guess.flagged,
+        candidates: guess.candidates,
+        note: guess.note,
+      } as Key;
+    });
+
+    // total confidence, so a wrong orientation that finds three marks does not
+    // beat the right one that finds twenty
+    let score = 0;
+    for (const key of keys) score += key.confidence ?? 0;
+    return { keys, score, corners };
+  }
 
   async scanSheet(): Promise<void> {
-    if (!this.camera.running) {
-      this.toast('Start the camera first');
+    if (!this.sourceReady()) {
+      this.toast(this.demo ? 'Demo sheet is still loading' : 'Start the camera first');
       return;
     }
     if (!this.lock) {
       this.toast('No sheet in view yet');
       return;
     }
-    if (!this.scanSampler.capture(this.video)) {
+    if (!this.scanSampler.capture(this.source, this.sourceWidth, this.sourceHeight)) {
       this.toast('Could not read a frame');
       return;
     }
 
-    const warped = new Uint8Array(A4_W * A4_H);
-    warpPaper(
-      this.scanSampler.gray,
-      SCAN_W,
-      SCAN_H,
-      this.lock.paperToFrame,
-      A4_W,
-      A4_H,
-      warped,
-    );
-
-    const found = extractDrawnKeys(warped, A4_W, A4_H);
-    if (found.length === 0) {
-      this.toast('No closed boxes found. Draw them with clear outlines.');
-      return;
-    }
-
-    const fresh: Key[] = found.map((key) => ({ ...key, label: '', kind: 'char' }));
-    const matched = findMatchingLayout(fresh);
-    if (matched) {
-      this.keys = applyLayout(fresh, matched);
-      this.finishScan(`${fresh.length} keys, labels restored`);
-      return;
-    }
-
-    this.keys = fresh;
-    this.phase = 'labelling';
-    this.openLabels();
-  }
-
-  private finishScan(message: string): void {
-    this.phase = 'ready';
-    this.tapGate.reset();
+    this.setStatus('Reading the sheet');
     this.closeSheet();
-    this.setStatus('Ready');
-    this.toast(message);
+    await this.ensureRecognizer();
+
+    let best: ScanResult | null = null;
+    for (const corners of this.cornerCandidates(this.lock.corners)) {
+      const result = this.analyse(corners);
+      if (!best || result.score > best.score) best = result;
+    }
+
+    if (!best || best.keys.length === 0) {
+      this.toast('No boxes found. Draw a box round each key.');
+      this.setStatus('No keys found');
+      return;
+    }
+
+    const matched = findMatchingLayout(best.keys);
+    const keys = matched ? applyLayout(best.keys, matched) : best.keys;
+    this.keys = keys.map((key, index) => ({ ...key, id: `k${index + 1}` }));
+    this.phase = 'ready';
+    this.fixMode = false;
+    this.tapGate.reset();
+    this.dock.hidden = false;
+
+    const flagged = this.keys.filter((key) => key.flagged).length;
+    this.updateFixButton();
+    this.setStatus(
+      flagged === 0
+        ? `${this.keys.length} keys read`
+        : `${this.keys.length} keys, ${flagged} to check`,
+    );
+    this.toast(
+      flagged === 0
+        ? `${this.keys.length} keys read`
+        : `${flagged} keys need a look, tap Fix`,
+    );
     this.render();
   }
+
+  // ---- fixing -----------------------------------------------------------
+
+  private flaggedKeys(): Key[] {
+    return this.keys.filter((key) => key.flagged);
+  }
+
+  updateFixButton(): void {
+    const count = this.flaggedKeys().length;
+    this.btnFix.hidden = count === 0;
+    this.btnFix.textContent = `Fix ${count}`;
+    this.btnFix.classList.toggle('is-on', this.fixMode);
+  }
+
+  toggleFixMode(): void {
+    if (this.flaggedKeys().length === 0) return;
+    this.fixMode = !this.fixMode;
+    this.updateFixButton();
+    this.setStatus(this.fixMode ? 'Tap the key you want to fix' : 'Ready');
+    if (this.fixMode) {
+      const first = this.flaggedKeys()[0];
+      if (first) this.openFixer(this.keys.indexOf(first));
+    }
+  }
+
+  openFixer(index: number): void {
+    const key = this.keys[index];
+    if (!key) return;
+    this.sheetTitle.textContent = `Key ${index + 1}`;
+    this.sheetBody.replaceChildren(
+      renderFixer({
+        index,
+        key,
+        onPick: (label) => {
+          this.applyFix(index, label);
+        },
+        onDone: () => {
+          this.closeSheet();
+          this.fixMode = false;
+          this.updateFixButton();
+          this.setStatus('Ready');
+        },
+      }),
+    );
+    this.sheet.hidden = false;
+  }
+
+  private applyFix(index: number, raw: string): void {
+    const key = this.keys[index];
+    if (!key) return;
+    const parsed = parseLabel(raw);
+    key.label = parsed.label;
+    key.kind = parsed.kind;
+    key.flagged = false;
+    key.confidence = 1;
+    key.note = 'set by hand';
+    this.updateFixButton();
+    this.render();
+
+    const next = this.flaggedKeys()[0];
+    if (next) {
+      this.openFixer(this.keys.indexOf(next));
+    } else {
+      this.closeSheet();
+      this.fixMode = false;
+      this.setStatus('Ready');
+      saveLayout(this.keys);
+    }
+  }
+
+  // ---- labels by hand ---------------------------------------------------
 
   setLabel(index: number, raw: string): void {
     const key = this.keys[index];
@@ -303,6 +557,7 @@ export class InkeyApp {
     const parsed = parseLabel(raw);
     key.label = parsed.label;
     key.kind = parsed.kind;
+    key.flagged = false;
     this.render();
   }
 
@@ -310,23 +565,26 @@ export class InkeyApp {
     const key = this.keys[index];
     if (!key) return;
     key.kind = kind;
-    if (kind === 'char') {
-      if (key.label === '' || /^[A-Z][a-z]+$/.test(key.label)) key.label = '';
-    } else {
-      key.label = SPECIAL_LABELS[kind];
-    }
+    key.label = kind === 'char' ? (key.label ?? '') : SPECIAL_LABELS[kind];
+    key.flagged = false;
     this.render();
   }
 
   saveAndUse(): void {
     if (this.keys.length === 0) return;
     saveLayout(this.keys);
-    this.finishScan(`${this.keys.length} keys saved`);
+    this.keys = this.keys.map((key) => ({ ...key, flagged: false }));
+    this.updateFixButton();
+    this.closeSheet();
+    this.phase = 'ready';
+    this.setStatus('Ready');
+    this.toast(`${this.keys.length} keys saved`);
   }
 
   // ---- typing -----------------------------------------------------------
 
   private press(key: Key): void {
+    if (!key.label && key.kind === 'char') return;
     const action = this.keyboard.press(key);
     if (action.insert) this.editor.insert(action.insert);
     if (action.delete) this.editor.deleteBack(action.delete);
@@ -339,16 +597,15 @@ export class InkeyApp {
     window.setTimeout(() => this.stage.classList.remove('flash'), 90);
   }
 
-  /** Types the key under a point in paper space. Used by screen taps and tests. */
+  private async copy(): Promise<void> {
+    const ok = await this.editor.copy();
+    this.toast(ok ? 'Copied' : 'Nothing to copy');
+  }
+
   tapPaper(x: number, y: number): Key | null {
     const key = hitTest(x, y, this.keys);
     if (key) this.press(key);
     return key;
-  }
-
-  private async copy(): Promise<void> {
-    const ok = await this.editor.copy();
-    this.toast(ok ? 'Copied' : 'Nothing to copy');
   }
 
   // ---- pointer input ----------------------------------------------------
@@ -362,12 +619,7 @@ export class InkeyApp {
       this.collectingCorners.push(frame);
       if (this.collectingCorners.length === 4) {
         const lock = this.paper.setManual(
-          this.collectingCorners as unknown as [
-            { x: number; y: number },
-            { x: number; y: number },
-            { x: number; y: number },
-            { x: number; y: number },
-          ],
+          this.collectingCorners as unknown as [Pt, Pt, Pt, Pt],
           performance.now(),
         );
         this.collectingCorners = [];
@@ -384,12 +636,17 @@ export class InkeyApp {
     }
 
     if (this.phase !== 'ready' || !this.lock) return;
-    if (this.mode !== 'screen') return;
 
     const paperPoint = projectPoint(this.lock.frameToPaper, frame);
     if (!paperPoint) return;
     const key = hitTest(paperPoint.x, paperPoint.y, this.keys);
-    if (key) this.press(key);
+    if (!key) return;
+
+    if (this.fixMode) {
+      this.openFixer(this.keys.indexOf(key));
+      return;
+    }
+    if (this.mode === 'screen' || this.demo) this.press(key);
   }
 
   awaitingCorners = false;
@@ -409,8 +666,8 @@ export class InkeyApp {
     return computeStageLayout(
       rect.width,
       rect.height,
-      this.video.videoWidth,
-      this.video.videoHeight,
+      this.sourceWidth || this.video.videoWidth,
+      this.sourceHeight || this.video.videoHeight,
     );
   }
 
@@ -418,7 +675,8 @@ export class InkeyApp {
     const layout = this.stageLayout();
     const labels = this.keys.map((key, index) => {
       const label = displayLabel(key, this.keyboard.mods);
-      return label || String(index + 1);
+      if (label) return label;
+      return String(index + 1);
     });
     drawOverlay(this.overlay, {
       layout,
@@ -426,11 +684,12 @@ export class InkeyApp {
       keys: this.keys,
       labels,
       activeKeyId: this.activeKeyId,
-      finger: finger ?? null,
+      finger: finger ?? this.lastFinger,
       contact: this.contact,
       mode: this.mode,
-      showKeys: this.phase === 'ready' || this.phase === 'labelling',
+      showKeys: this.phase === 'ready',
       cornerTaps: this.collectingCorners,
+      fixMode: this.fixMode,
     });
   }
 
@@ -445,6 +704,7 @@ export class InkeyApp {
         onStart: () => void this.startCamera(),
         onScan: () => void this.scanSheet(),
         onCorners: () => this.startCornerPick(),
+        onDemo: () => void this.startDemo(),
         onMode: (mode) => {
           this.mode = mode;
           this.setStatus(mode === 'hand' ? 'Finger tracking' : 'Screen taps');
@@ -456,7 +716,7 @@ export class InkeyApp {
   }
 
   openLabels(): void {
-    this.sheetTitle.textContent = 'Label the keys';
+    this.sheetTitle.textContent = 'Labels';
     this.sheetBody.replaceChildren(
       renderLabels({
         keys: this.keys,
@@ -477,8 +737,13 @@ export class InkeyApp {
         fps: this.fps,
         contact: this.contact,
         keys: this.keys.length,
+        flagged: this.flaggedKeys().length,
         paper: this.lock ? (this.lock.manual ? 'set by taps' : 'tracked') : 'not found',
-        hand: this.hand.ready ? this.hand.backend : this.hand.error ? 'failed' : 'loading',
+        hand: this.demo ? 'demo' : this.hand.ready ? this.hand.backend : this.hand.error ? 'failed' : 'loading',
+        reader: this.recognizer
+          ? `${Math.round(this.recognizer.testAccuracy * 100)}% on EMNIST`
+          : 'not loaded',
+        demo: this.demo,
         onSensitivity: (value) => {
           this.sensitivity = value;
           this.tapGate.configure({ enter: value, exit: Math.max(0.2, value - 0.15) });
@@ -495,6 +760,8 @@ export class InkeyApp {
         onSetup: () => this.openSetup(),
         onRescan: () => void this.scanSheet(),
         onCorners: () => this.startCornerPick(),
+        onDemo: () => void this.startDemo(),
+        onLabels: () => this.openLabels(),
       }),
     );
     this.sheet.hidden = false;
@@ -502,14 +769,6 @@ export class InkeyApp {
 
   closeSheet(): void {
     this.sheet.hidden = true;
-    if (this.phase === 'labelling') {
-      const labelled = this.keys.some((key) => key.kind !== 'char' || key.label.length > 0);
-      if (!labelled) {
-        this.keys = [];
-        this.phase = 'searching';
-        this.setStatus('Point at your sheet');
-      }
-    }
   }
 
   setStatus(text: string): void {
@@ -531,7 +790,7 @@ export class InkeyApp {
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
       this.toastEl.hidden = true;
-    }, 2200);
+    }, 2400);
   }
 
   private async requestWakeLock(): Promise<void> {
@@ -548,4 +807,15 @@ export class InkeyApp {
       // not supported, no matter
     }
   }
+}
+
+// thin local wrappers so app.ts does not need the matrix helpers inline
+import { invertMat3, solveHomography } from './core/homography';
+
+function solvePaper(src: [Pt, Pt, Pt, Pt], dst: Pt[]) {
+  return solveHomography(src, dst);
+}
+
+function invertMatrix(m: ReturnType<typeof solveHomography>) {
+  return m ? invertMat3(m) : null;
 }

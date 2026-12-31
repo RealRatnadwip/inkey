@@ -72,9 +72,11 @@ export interface OverlayState {
   mode: 'hand' | 'screen';
   showKeys: boolean;
   cornerTaps: { x: number; y: number }[];
+  fixMode?: boolean;
 }
 
 const ACCENT = '#4c82a3';
+const WARN = '#d49b42';
 const PAPER_LINE = 'rgba(120, 196, 255, 0.75)';
 
 export function drawOverlay(canvas: HTMLCanvasElement, state: OverlayState): void {
@@ -121,15 +123,21 @@ export function drawOverlay(canvas: HTMLCanvasElement, state: OverlayState): voi
         const w = bottomRight.x - topLeft.x;
         const h = bottomRight.y - topLeft.y;
         const active = state.activeKeyId === key.id;
+        const flagged = key.flagged === true;
+        const dim = state.fixMode === true && !flagged;
 
         ctx.beginPath();
         ctx.rect(x, y, w, h);
-        ctx.strokeStyle = active ? ACCENT : 'rgba(76, 130, 163, 0.85)';
-        ctx.lineWidth = active ? 2.5 : 1.2;
+        ctx.strokeStyle = active ? ACCENT : flagged ? WARN : 'rgba(76, 130, 163, 0.85)';
+        ctx.lineWidth = active ? 2.5 : flagged ? 2 : 1.2;
+        ctx.globalAlpha = dim ? 0.35 : 1;
         ctx.stroke();
 
         if (active) {
           ctx.fillStyle = 'rgba(76, 130, 163, 0.3)';
+          ctx.fill();
+        } else if (flagged) {
+          ctx.fillStyle = 'rgba(212, 155, 66, 0.16)';
           ctx.fill();
         }
 
@@ -139,9 +147,10 @@ export function drawOverlay(canvas: HTMLCanvasElement, state: OverlayState): voi
           ctx.lineWidth = 3;
           ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
           ctx.strokeText(label, x + 4, y + 3);
-          ctx.fillStyle = '#16323f';
+          ctx.fillStyle = flagged ? '#7a4a08' : '#16323f';
           ctx.fillText(label, x + 4, y + 3);
         }
+        ctx.globalAlpha = 1;
       });
     }
   }
